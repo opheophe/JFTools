@@ -4,6 +4,7 @@ const SE = {
   rows: [], jellyfin: "", radarr: "", sonarr: "",
   scans: {}, subtitlesOk: new Set(),
   fetched: false, page: 1, sort: { col: null, dir: 1 },
+  focus: null,
   filters: { lib: [], type: [], file: "", jf: "", fav: [], subs: [], subsRe: "", audio: [], audioRe: "", subsok: [] },
   ms: {},
 };
@@ -210,10 +211,66 @@ async function seToggleSubsOk(path, marked) {
   } catch (e) {}
 }
 
+// ---- focused search --------------------------------------------------------
+
+// A notification can link to one media item ("/search?item=<id>"). The focus
+// overrides the saved filters so the referenced item is guaranteed to be on
+// screen, even when the user's last filter would have hidden it.
+function seFocusFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const item = (params.get("item") || "").trim();
+  const path = (params.get("path") || "").trim();
+  if (item || path) SE.focus = { item, path };
+}
+
+function seFocusMatch(r) {
+  if (!SE.focus) return true;
+  if (SE.focus.item && r.id === SE.focus.item) return true;
+  if (SE.focus.path && r.path === SE.focus.path) return true;
+  return false;
+}
+
+function seFocusRow() {
+  if (!SE.focus) return null;
+  return SE.rows.find(seFocusMatch) || null;
+}
+
+function seRenderFocus() {
+  const box = document.getElementById("se-focus");
+  const name = document.getElementById("se-focus-name");
+  if (!box || !name) return;
+  if (!SE.focus) {
+    box.hidden = true;
+    name.textContent = "";
+    return;
+  }
+  box.hidden = false;
+  const row = seFocusRow();
+  if (row) {
+    name.textContent = row.display || row.name || row.file || "this item";
+  } else if (SE.fetched) {
+    name.textContent = "the linked item (not in the fetched library list)";
+  } else {
+    name.textContent = "the linked item (fetch the library to load it)";
+  }
+}
+
+function seFocusClear() {
+  SE.focus = null;
+  SE.page = 1;
+  const url = new URL(window.location.href);
+  url.searchParams.delete("item");
+  url.searchParams.delete("path");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+  seRenderFocus();
+  renderSeTable();
+}
+
 // ---- filtering -------------------------------------------------------------
 
 function seVisible() {
   const f = SE.filters;
+  if (SE.focus) return SE.rows.filter(seFocusMatch);
   const fileRe = seSafeRe(f.file);
   const jfRe = seSafeRe(f.jf);
   const subsRe = seSafeRe(f.subsRe);
@@ -357,6 +414,7 @@ function renderSeTable() {
   const visible = applySort(seVisible());
   body.innerHTML = "";
   updateSortIndicators();
+  seRenderFocus();
 
   if (!SE.fetched) {
     body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "10", text: "Not fetched yet — click Fetch." })]));
@@ -365,7 +423,10 @@ function renderSeTable() {
     return;
   }
   if (visible.length === 0) {
-    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "10", text: "No items match the filters." })]));
+    const empty = SE.focus
+      ? "The linked media item is not in the fetched library list."
+      : "No items match the filters.";
+    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "10", text: empty })]));
     countEl.textContent = "";
     renderPager(0);
     return;
@@ -639,10 +700,13 @@ function bindSeControls() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  seFocusFromUrl();
   loadFilters();
   loadSort();
   bindSeControls();
   bindSortHeaders();
+  const focusClear = document.getElementById("se-focus-clear");
+  if (focusClear) focusClear.addEventListener("click", seFocusClear);
   window.subdlRefresh = () => seLoad();
   // An internal track edit returns the freshly probed entry; fold it straight
   // into the table instead of refetching the whole (large) items payload.

@@ -31,6 +31,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Header, Request
 from fastapi.responses import JSONResponse
@@ -1311,6 +1312,19 @@ def _library_row(path: str) -> dict | None:
     return None
 
 
+def _media_search_url(path: str) -> str:
+    """A Search link that opens on just this media item.
+
+    Jellyfin's item id is stable and unique, so it is the preferred key; the
+    path is the fallback for a row that has no id (for example a legacy store).
+    """
+    row = _library_row(path)
+    item_id = str((row or {}).get("id") or "").strip()
+    if item_id:
+        return "/search?item=" + quote(item_id, safe="")
+    return "/search?path=" + quote(path, safe="")
+
+
 async def subtitle_tracks_for(path: str) -> tuple[list[dict], list[dict]]:
     """``(embedded, external)`` subtitle tracks for a library video path.
 
@@ -1665,7 +1679,41 @@ async def subtitles_search(
                 await run("name", f'"{query}"', query=query, **kind)
     except OpenSubtitlesError as exc:
         log("Search", "WARN", f"Subtitle search failed {Path(path).name}: {exc}")
+        notifications.publish(
+            "error",
+            "Subtitle search failed",
+            f"{Path(path).name} — {exc}",
+            source="Search",
+            tab="Search",
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
         return JSONResponse({**base, "ok": False, "error": str(exc)}, status_code=502)
+
+    total = result["total_count"] if result else 0
+    if total:
+        notifications.publish(
+            "success",
+            "Subtitle search complete",
+            f"{Path(path).name} — {total} result(s) via the {used} search.",
+            source="Search",
+            tab="Search",
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
+    else:
+        notifications.publish(
+            "warning",
+            "No subtitles found",
+            f"{Path(path).name} — the {used} search returned no results.",
+            source="Search",
+            tab="Search",
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
 
     return JSONResponse(
         {
@@ -1673,7 +1721,7 @@ async def subtitles_search(
             "remaining": client.remaining(),
             "method": used,
             "query": query_used,
-            "total": result["total_count"] if result else 0,
+            "total": total,
             "candidates": (result or {}).get("data") or [],
         }
     )
@@ -1757,8 +1805,8 @@ async def subtitles_download(
             source="Search",
             tab="Search",
             user=user,
-            url="/logs",
-            link_label="View logs",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
@@ -1779,8 +1827,8 @@ async def subtitles_download(
             source="Search",
             tab="Search",
             user=user,
-            url="/logs",
-            link_label="View logs",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse(
             {"ok": False, "error": f"Could not save the subtitle: {exc}"},
@@ -1819,8 +1867,8 @@ async def subtitles_download(
         source="Search",
         tab="Search",
         user=user,
-        url="/search",
-        link_label="Open Search",
+        url=_media_search_url(path),
+        link_label="Show in Search",
     )
 
     return JSONResponse(
@@ -1887,8 +1935,8 @@ async def subtitles_delete(
             source="Search",
             tab="Search",
             user=user,
-            url="/logs",
-            link_label="View logs",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse({"ok": False, "error": error}, status_code=400)
 
@@ -1915,8 +1963,8 @@ async def subtitles_delete(
         source="Search",
         tab="Search",
         user=user,
-        url="/search",
-        link_label="Open Search",
+        url=_media_search_url(path),
+        link_label="Show in Search",
     )
     return JSONResponse(
         {
@@ -2002,8 +2050,8 @@ async def subtitles_rename(
             source="Search",
             tab="Search",
             user=user,
-            url="/logs",
-            link_label="View logs",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse({"ok": False, "error": error}, status_code=400)
 
@@ -2030,8 +2078,8 @@ async def subtitles_rename(
         source="Search",
         tab="Search",
         user=user,
-        url="/search",
-        link_label="Open Search",
+        url=_media_search_url(path),
+        link_label="Show in Search",
     )
     return JSONResponse(
         {
@@ -2116,8 +2164,8 @@ async def subtitles_sync(
             source="Search",
             tab="Search",
             user=user,
-            url="/logs",
-            link_label="View logs",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse({"ok": False, "error": error}, status_code=502)
 
@@ -2136,8 +2184,8 @@ async def subtitles_sync(
         source="Search",
         tab="Search",
         user=user,
-        url="/search",
-        link_label="Open Search",
+        url=_media_search_url(path),
+        link_label="Show in Search",
     )
     return JSONResponse(
         {

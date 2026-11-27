@@ -654,6 +654,8 @@ async def test_internal_execute_deletes_multiple_and_sets_both_defaults(
     assert items[-1]["title"] == "Track edit complete with warning"
     assert "Movie (2020).mkv" in items[-1]["message"]
     assert "offline" in items[-1]["message"]
+    assert items[-1]["url"] == "/search?item=i1"
+    assert items[-1]["link_label"] == "Show in Search"
 
 
 async def test_internal_execute_publishes_an_error_notification(
@@ -691,6 +693,8 @@ async def test_internal_execute_publishes_an_error_notification(
     assert items[-1]["kind"] == "error"
     assert items[-1]["title"] == "Track edit failed"
     assert error in items[-1]["message"]
+    assert items[-1]["url"] == "/search?item=i1"
+    assert items[-1]["link_label"] == "Show in Search"
 
 
 async def test_internal_execute_promotes_the_first_remaining_default(

@@ -98,6 +98,13 @@ def test_latest_additions_table_lists_library_then_actions():
     assert "/static/subfind.js" in html
 
 
+def test_search_page_has_a_focus_banner_for_notification_links():
+    html = templates.env.get_template("search.html").render()
+    assert 'id="se-focus"' in html
+    assert 'id="se-focus-name"' in html
+    assert 'id="se-focus-clear"' in html
+
+
 @pytest.mark.parametrize("path,expected", [
     ("/Filmer/Dune (2021)/Dune.mkv", "Filmer"),
     ("/Filmer/Kids/Tiny/Tiny.mkv", "Filmer/Kids"),

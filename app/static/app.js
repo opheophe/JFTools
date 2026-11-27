@@ -241,6 +241,16 @@ function jfNotify(options) {
   const counts = jfNotifCounts(opts);
   const countLabel = jfNotifCountLabel(counts);
   if (countLabel) meta.appendChild(el("span", { class: "jf-notif-flag", text: countLabel }));
+  if (opts.url && opts.link_label) {
+    const link = el("a", {
+      class: "jf-toast-link",
+      href: String(opts.url),
+      text: String(opts.link_label),
+    });
+    link.addEventListener("click", (event) => event.stopPropagation());
+    link.addEventListener("keydown", (event) => event.stopPropagation());
+    meta.appendChild(link);
+  }
   meta.appendChild(el("span", { class: "jf-notif-hint", text: "View details" }));
   body.appendChild(meta);
   toast.appendChild(body);
@@ -368,6 +378,15 @@ function jfNotifRenderHistory() {
     if (event.source) meta.appendChild(el("span", { text: String(event.source) }));
     const countLabel = jfNotifCountLabel(jfNotifCounts(event));
     if (countLabel) meta.appendChild(el("span", { class: "jf-notif-flag", text: countLabel }));
+    if (event.url && event.link_label) {
+      const link = el("a", {
+        href: String(event.url),
+        text: String(event.link_label),
+      });
+      link.addEventListener("click", (keyEvent) => keyEvent.stopPropagation());
+      link.addEventListener("keydown", (keyEvent) => keyEvent.stopPropagation());
+      meta.appendChild(link);
+    }
     meta.appendChild(el("span", { class: "jf-notif-hint", text: "View details" }));
     if (meta.childNodes.length) body.appendChild(meta);
     item.appendChild(body);

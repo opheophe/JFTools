@@ -264,6 +264,16 @@ section.card { margin-top: 1.25rem; }
 
 /* Filter profile row (Search + Movie Match) */
 .prof-row-host { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+
+/* Focused Search opened from a notification: one media item, saved filters off. */
+.se-focus {
+  display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+  margin-bottom: 0.6rem; padding: 0.4rem 0.6rem;
+  border: 1px solid var(--accent); border-radius: 7px;
+  background: rgba(79, 140, 255, 0.10); font-size: 0.85rem;
+}
+.se-focus[hidden] { display: none; }
+.se-focus strong { color: var(--text); font-weight: 600; }
 .prof-row { display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .prof-btn {
   font: inherit; font-size: 0.8rem; cursor: pointer;

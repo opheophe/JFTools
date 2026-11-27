@@ -10,6 +10,7 @@ import pytest
 import app.jellyfin_id as jellyfin_id
 import app.opensubtitles as osmod
 import app.subtitles as sub
+from app import notifications
 from app.config import config
 from app.opensubtitles import (
     OpenSubtitlesClient,
@@ -650,6 +651,61 @@ async def test_search_route_unknown_path(os_env):
     assert resp.status_code == 404
 
 
+def test_media_search_url_uses_the_item_id(os_env):
+    assert sub._media_search_url("/Media/Movie (2020).mkv") == "/search?item=i1"
+
+
+def test_media_search_url_falls_back_to_the_path(os_env):
+    assert (
+        sub._media_search_url("/Media/Other (2021).mkv")
+        == "/search?path=%2FMedia%2FOther%20%282021%29.mkv"
+    )
+
+
+async def test_search_route_publishes_success_with_a_media_link(os_env, monkeypatch):
+    fake = FakeOSClient(results=[_candidate()])
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+
+    await sub.subtitles_search(path="/Media/Movie (2020).mkv", language="", method="hash")
+
+    items, _latest, _more = notifications.query()
+    event = items[-1]
+    assert event["kind"] == "success"
+    assert event["title"] == "Subtitle search complete"
+    assert event["url"] == "/search?item=i1"
+    assert event["link_label"] == "Show in Search"
+
+
+async def test_search_route_warns_when_nothing_is_found(os_env, monkeypatch):
+    fake = FakeOSClient(results=[])
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+
+    await sub.subtitles_search(path="/Media/Movie (2020).mkv", language="", method="hash")
+
+    items, _latest, _more = notifications.query()
+    event = items[-1]
+    assert event["kind"] == "warning"
+    assert event["title"] == "No subtitles found"
+    assert event["url"] == "/search?item=i1"
+
+
+async def test_search_route_notifies_on_an_api_error(os_env, monkeypatch):
+    fake = FakeOSClient(fail="OpenSubtitles is down")
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+
+    resp = await sub.subtitles_search(
+        path="/Media/Movie (2020).mkv", language="", method="hash"
+    )
+
+    assert resp.status_code == 502
+    items, _latest, _more = notifications.query()
+    event = items[-1]
+    assert event["kind"] == "error"
+    assert event["title"] == "Subtitle search failed"
+    assert event["url"] == "/search?item=i1"
+    assert event["link_label"] == "Show in Search"
+
+
 async def test_download_route_requires_mgmt_and_header(os_env, monkeypatch):
     fake = FakeOSClient()
     monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
@@ -694,6 +750,26 @@ async def test_download_route_saves_next_to_video(os_env, monkeypatch):
     assert "/Media/Movie (2020).mkv" not in sub._state["ok"]
     # Jellyfin is told a subtitle appeared.
     assert jf_fake.paths == [["/Media/Movie (2020).mkv"]]
+
+
+async def test_download_notification_links_to_the_media(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    monkeypatch.setattr(jf, "get_client", lambda: FakeJFClient())
+
+    await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1",
+    )
+
+    items, _latest, _more = notifications.query()
+    event = items[-1]
+    assert event["kind"] == "success"
+    assert event["title"] == "Subtitle download complete"
+    assert event["url"] == "/search?item=i1"
+    assert event["link_label"] == "Show in Search"
 
 
 async def test_download_route_refuses_overwrite_without_flag(os_env, monkeypatch):

@@ -35,6 +35,7 @@ from .paths import resolve_path
 from .subtitles import (
     _external_subtitles,
     _library_row,
+    _media_search_url,
     _probe_one,
     _probe_streams,
     _save_state,
@@ -325,8 +326,8 @@ async def internal_execute(
                     source="Search",
                     tab="Search",
                     user=user,
-                    url="/logs",
-                    link_label="View logs",
+                    url=_media_search_url(path),
+                    link_label="Show in Search",
                 )
                 return JSONResponse(
                     {
@@ -398,8 +399,8 @@ async def internal_execute(
             source="Search",
             tab="Search",
             user=user,
-            url="/search",
-            link_label="Open Search",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         smart_mark, preferred = smart_subtitle_marks(entry.get("internal") or [])
         return JSONResponse(
@@ -532,8 +533,8 @@ async def audio_delete(
                 source="Search",
                 tab="Search",
                 user=user,
-                url="/logs",
-                link_label="View logs",
+                url=_media_search_url(path),
+                link_label="Show in Search",
             )
             return JSONResponse(
                 {
@@ -573,8 +574,8 @@ async def audio_delete(
             source="Search",
             tab="Search",
             user=user,
-            url="/search",
-            link_label="Open Search",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse(
             {

@@ -34,6 +34,7 @@ from .logs import log
 from .paths import resolve_path
 from .subtitles import (
     _library_row,
+    _media_search_url,
     _probe_one,
     _save_state,
     _stat_path,
@@ -401,8 +402,8 @@ async def internal_remux(
                 source="Search",
                 tab="Search",
                 user=user,
-                url="/logs",
-                link_label="View logs",
+                url=_media_search_url(path),
+                link_label="Show in Search",
             )
             return JSONResponse(
                 {"ok": False, "error": error, "notification_id": notification_id},
@@ -456,8 +457,8 @@ async def internal_remux(
             source="Search",
             tab="Search",
             user=user,
-            url="/search",
-            link_label="Open Search",
+            url=_media_search_url(path),
+            link_label="Show in Search",
         )
         return JSONResponse(
             {
