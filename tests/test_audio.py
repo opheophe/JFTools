@@ -469,6 +469,97 @@ def test_remove_track_leaves_the_video_alone_on_failure(tmp_path, monkeypatch):
     assert not any(p.name.startswith(".jftools-audio-") for p in tmp_path.iterdir())
 
 
+def test_ffmpeg_copy_accepts_a_valid_file_after_a_transient_close_error(
+    tmp_path, monkeypatch
+):
+    tmp = tmp_path / "out.mkv"
+    tmp.write_bytes(b"new")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(
+            returncode=1,
+            stderr="[out#0/matroska @ 0x1] Error closing file: Bad address\n",
+        )
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    monkeypatch.setattr(audio, "_validate_media", lambda ffprobe, path: None)
+
+    ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, "ffprobe", str(tmp))
+
+    assert ok is True
+    assert err == ""
+    assert len(calls) == 1  # the finished copy was good, so no second pass
+
+
+def test_ffmpeg_copy_does_not_trust_a_transient_error_without_ffprobe(
+    tmp_path, monkeypatch
+):
+    tmp = tmp_path / "out.mkv"
+    tmp.write_bytes(b"partial")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(
+            returncode=1, stderr="Error closing file: Bad address\n"
+        )
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    monkeypatch.setattr(audio.time, "sleep", lambda seconds: None)
+
+    ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, None, str(tmp))
+
+    assert ok is False
+    assert "Bad address" in err
+    assert len(calls) == 3  # two retries, then the error is reported
+
+
+def test_ffmpeg_copy_retries_an_incomplete_transient_failure(tmp_path, monkeypatch):
+    tmp = tmp_path / "out.mkv"
+    tmp.write_bytes(b"partial")
+    results = [
+        SimpleNamespace(returncode=1, stderr="Error closing file: Bad address\n"),
+        SimpleNamespace(returncode=0, stderr=""),
+    ]
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return results.pop(0)
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+    monkeypatch.setattr(audio, "_validate_media", lambda ffprobe, path: "not valid")
+    monkeypatch.setattr(audio.time, "sleep", lambda seconds: None)
+
+    ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, "ffprobe", str(tmp))
+
+    assert ok is True
+    assert err == ""
+    assert len(calls) == 2
+
+
+def test_ffmpeg_copy_does_not_retry_a_real_error(tmp_path, monkeypatch):
+    tmp = tmp_path / "out.mkv"
+    tmp.write_bytes(b"partial")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(
+            returncode=1, stderr="Invalid data found when processing input\n"
+        )
+
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+
+    ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, "ffprobe", str(tmp))
+
+    assert ok is False
+    assert "Invalid data" in err
+    assert len(calls) == 1
+
+
 async def test_existing_route_forces_a_fresh_probe(audio_env, monkeypatch):
     _media, _video, path = audio_env
     seen = {}

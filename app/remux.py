@@ -26,6 +26,7 @@ from .audio import (
     _failed_path,
     _recover_previous_swap,
     _retry_rename,
+    _run_ffmpeg_copy,
     _swap_error,
     _validate_media,
 )
@@ -277,21 +278,11 @@ def _remux_video(
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=_REMUX_TIMEOUT,
-                creationflags=creationflags,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return False, f"ffmpeg error: {exc}", final
-        if result.returncode != 0:
-            lines = (result.stderr or "").strip().splitlines()
-            return (
-                False,
-                lines[-1] if lines else f"ffmpeg exit {result.returncode}",
-                final,
-            )
+        ok, error = _run_ffmpeg_copy(
+            cmd, _REMUX_TIMEOUT, ffprobe, tmp, creationflags=creationflags
+        )
+        if not ok:
+            return False, error, final
 
         error = _validate_media(ffprobe, tmp)
         if error:

@@ -829,6 +829,81 @@ def _validate_media(ffprobe: str | None, path: str) -> str | None:
     return None
 
 
+# The copy is written to a temporary file on the same share as the media. Some
+# network mounts return a spurious error when the finished output is closed
+# ("Error closing file: Bad address") even though ffmpeg already wrote the
+# trailer. If the temp file probes cleanly, keep it; otherwise retry the copy
+# before reporting a failure the next attempt would not repeat.
+_FFMPEG_RETRY_DELAYS = (0.5, 1.5)
+_TRANSIENT_FFMPEG_ERRORS = (
+    "error closing file",
+    "bad address",
+    "input/output error",
+    "stale file handle",
+    "resource temporarily unavailable",
+    "device or resource busy",
+    "transport endpoint is not connected",
+    "connection reset",
+    "connection timed out",
+    "broken pipe",
+)
+
+
+def _transient_ffmpeg_error(text: str) -> bool:
+    lower = (text or "").lower()
+    return any(marker in lower for marker in _TRANSIENT_FFMPEG_ERRORS)
+
+
+def _run_ffmpeg_copy(
+    cmd: list[str],
+    timeout: float,
+    ffprobe: str | None,
+    tmp: str,
+    *,
+    creationflags: int = 0,
+) -> tuple[bool, str]:
+    """Run an ffmpeg copy, tolerating transient errors on the output file.
+
+    A share can fail the final close after the copy is complete. When the temp
+    file probes cleanly the copy is kept; a genuinely incomplete file is retried
+    a couple of times before the error is returned.
+    """
+    last = ""
+    for delay in (*_FFMPEG_RETRY_DELAYS, None):
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout, creationflags=creationflags,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return False, f"ffmpeg error: {exc}"
+        if result.returncode == 0:
+            return True, ""
+        lines = (result.stderr or "").strip().splitlines()
+        last = lines[-1] if lines else f"ffmpeg exit {result.returncode}"
+        if not _transient_ffmpeg_error(last):
+            return False, last
+        # Only trust a completed copy when ffprobe can actually read it; a
+        # size check alone would accept a truncated file.
+        if ffprobe and _validate_media(ffprobe, tmp) is None:
+            log(
+                "Search",
+                "INFO",
+                f"ffmpeg reported a transient output error but the copy is "
+                f"valid; continuing ({last})",
+            )
+            return True, ""
+        if delay is None:
+            return False, last
+        log(
+            "Search",
+            "INFO",
+            f"ffmpeg hit a transient output error; retrying ({last})",
+        )
+        time.sleep(delay)
+    return False, last
+
+
 def _copy_media_metadata(src: str, dst: str) -> None:
     """Keep the replacement's mode, owner and timestamps like the original."""
     try:
@@ -1052,16 +1127,11 @@ def _remove_track(
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=7200, creationflags=creationflags,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return False, f"ffmpeg error: {exc}"
-        if result.returncode != 0:
-            lines = (result.stderr or "").strip().splitlines()
-            return False, (lines[-1] if lines else f"ffmpeg exit {result.returncode}")
+        ok, error = _run_ffmpeg_copy(
+            cmd, 7200, ffprobe, tmp, creationflags=creationflags
+        )
+        if not ok:
+            return False, error
         try:
             return _commit_media(tmp, local, ffprobe)
         except Exception as exc:  # noqa: BLE001
@@ -1122,16 +1192,11 @@ def _rewrite_tracks(
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=7200, creationflags=creationflags,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return False, f"ffmpeg error: {exc}"
-        if result.returncode != 0:
-            lines = (result.stderr or "").strip().splitlines()
-            return False, (lines[-1] if lines else f"ffmpeg exit {result.returncode}")
+        ok, error = _run_ffmpeg_copy(
+            cmd, 7200, ffprobe, tmp, creationflags=creationflags
+        )
+        if not ok:
+            return False, error
         try:
             return _commit_media(tmp, local, ffprobe)
         except Exception as exc:  # noqa: BLE001
