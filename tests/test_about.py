@@ -62,11 +62,38 @@ async def test_about_payload_includes_the_local_build_time(monkeypatch):
         return None
 
     monkeypatch.setattr(about_mod, "_latest_release", no_release)
+    monkeypatch.setattr(about_mod, "latest_releases", lambda: [])
 
     payload = await about_mod._about_payload()
 
     assert payload["version"] == "1.24.1"
     assert payload["built"] == "2026-10-22T14:00:00Z"
+    assert payload["changelog"] == []
+
+
+async def test_about_payload_includes_the_recent_releases(monkeypatch):
+    monkeypatch.setattr(about_mod, "current_version", lambda: "1.24.1")
+    monkeypatch.setattr(about_mod, "current_build_time", lambda: "")
+
+    async def no_release():
+        return None
+
+    releases = [
+        {"version": "1.24.0", "date": "2026-10-20T10:00:00Z", "changes": []}
+    ]
+    monkeypatch.setattr(about_mod, "_latest_release", no_release)
+    monkeypatch.setattr(about_mod, "latest_releases", lambda: releases)
+
+    payload = await about_mod._about_payload()
+
+    assert payload["changelog"] == releases
+
+
+def test_about_template_has_a_changelog_section():
+    from app import web
+
+    html = web.templates.env.get_template("about.html").render()
+    assert 'id="about-changelog"' in html
 
 
 def test_parse_version_pads_to_three_parts():

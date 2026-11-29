@@ -188,6 +188,10 @@ data/
 # copy would shadow the git ref with whatever happens to be lying around.
 app/VERSION
 
+# Release history generated from git during the image build (app/changelog.py).
+# Local checkouts read git directly, so a stale copy must not be committed.
+app/changelog.json
+
 # Local ffprobe/ffmpeg binaries (Windows). Users drop these into Tools/ locally;
 # the Docker image installs ffmpeg instead. Never commit the binaries.
 Tools/

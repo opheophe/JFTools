@@ -661,6 +661,20 @@ td.fb-actions { white-space: nowrap; }
 /* About page */
 .about-head { align-items: center; gap: 1.25rem; }
 .about-logo { width: 128px; height: 128px; border-radius: 14px; flex-shrink: 0; }
+.about-changelog { display: flex; flex-direction: column; gap: 0.4rem; }
+.about-release {
+  background: var(--inset); border: 1px solid var(--border);
+  border-radius: 8px; padding: 0.45rem 0.7rem;
+}
+.about-release > summary {
+  cursor: pointer; display: flex; align-items: baseline; gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.about-release-tag { font-weight: 700; }
+.about-release-current { font-size: 0.85rem; }
+.about-release-changes { margin: 0.45rem 0 0.25rem; padding-left: 1.2rem; }
+.about-release-changes li { margin: 0.15rem 0; }
+.about-release-link { margin: 0.3rem 0 0; }
 
 /* multi-select dropdowns */
 .ms { position: relative; }

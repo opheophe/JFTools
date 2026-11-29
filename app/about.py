@@ -14,6 +14,7 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from .changelog import latest_releases
 from .version import current_build_time, current_version
 from .web import require_login, templates
 
@@ -101,6 +102,7 @@ async def _about_payload() -> dict:
         "github_url": GITHUB_URL,
         "latest_url": latest_url,
         "published": published,
+        "changelog": latest_releases(),
     }
 
 

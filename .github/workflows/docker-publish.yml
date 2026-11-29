@@ -21,6 +21,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The changelog is generated from tags and the commits between them.
+          fetch-depth: 0
+
+      - name: Generate changelog
+        run: python3 -m app.changelog
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
