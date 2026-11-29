@@ -147,6 +147,66 @@ def test_list_events_omit_details_but_report_what_they_contain(monkeypatch):
     ]
 
 
+def test_detail_match_keeps_only_the_tasks_own_log_lines():
+    from app import logs
+
+    logs.log("Search", "INFO", "Rescanned El Alamo (1960).mkv: English (SDH)")
+    logs.log("Search", "INFO", "Rescanned Nightborn (2026).mkv: English")
+    logs.log("Search", "WARN", "Track edit failed (Bad address): El Alamo (1960).mkv")
+
+    event_id = notifications.publish(
+        "error",
+        "Track edit failed",
+        "El Alamo (1960).mkv — Bad address",
+        tab="Search",
+        detail_match="el alamo (1960).mkv",
+    )
+
+    event = notifications.get(event_id)
+    assert [line["message"] for line in event["details"]] == [
+        "Rescanned El Alamo (1960).mkv: English (SDH)",
+        "Track edit failed (Bad address): El Alamo (1960).mkv",
+    ]
+
+
+def test_detail_match_accepts_several_names():
+    from app import logs
+
+    logs.log("Search", "INFO", "Downloaded subtitle: Movie.en.srt (5 remaining)")
+    logs.log("Search", "INFO", "Deleted subtitle: Movie.sv.srt")
+    logs.log("Search", "INFO", "Rescanned Other.mkv: English")
+
+    event_id = notifications.publish(
+        "success",
+        "Subtitle download complete",
+        "Movie.mkv — Saved Movie.en.srt.",
+        tab="Search",
+        detail_match=["movie.mkv", "movie.en.srt"],
+    )
+
+    event = notifications.get(event_id)
+    assert [line["message"] for line in event["details"]] == [
+        "Downloaded subtitle: Movie.en.srt (5 remaining)"
+    ]
+
+
+def test_detail_match_with_no_hits_leaves_details_empty():
+    from app import logs
+
+    logs.log("Search", "INFO", "Rescanned Other.mkv: English")
+
+    event_id = notifications.publish(
+        "error",
+        "Track edit failed",
+        "Movie.mkv — Bad address",
+        tab="Search",
+        detail_match="movie.mkv",
+    )
+
+    event = notifications.get(event_id)
+    assert event["details"] == []
+
+
 def test_details_are_persisted_with_the_event():
     from app import logs
 

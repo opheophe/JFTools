@@ -767,6 +767,12 @@ async def test_internal_execute_publishes_an_error_notification(
     monkeypatch.setattr(audio, "_stat_path", lambda local: None)
     monkeypatch.setitem(audio._state, "files", {})
 
+    # Another file's work shares the Search tab; it must not end up in this
+    # notification's details.
+    from app import logs
+
+    logs.log("Search", "INFO", "Rescanned Other (2021).mkv: English")
+
     resp = await audio.internal_execute(
         user="u", x_jftools="1", path=path,
         delete="1,4", default_audio="2", default_subtitle="5",
@@ -786,6 +792,11 @@ async def test_internal_execute_publishes_an_error_notification(
     assert error in items[-1]["message"]
     assert items[-1]["url"] == "/search?item=i1"
     assert items[-1]["link_label"] == "Show in Search"
+
+    full = notifications.get(data["notification_id"], "u")
+    assert [line["message"] for line in full["details"]] == [
+        f"Track edit failed ({error}): Movie (2020).mkv"
+    ]
 
 
 async def test_internal_execute_promotes_the_first_remaining_default(

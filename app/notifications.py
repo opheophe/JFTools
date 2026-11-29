@@ -76,6 +76,39 @@ def _clean_details(value: Any) -> list[dict]:
     return details
 
 
+def _detail_filters(value: Any) -> list[str]:
+    """Normalize ``detail_match`` into case-insensitive needles."""
+    if isinstance(value, str):
+        values: list[Any] = [value]
+    else:
+        try:
+            values = list(value or ())
+        except TypeError:
+            values = [value]
+    return [str(item).strip().casefold() for item in values if str(item).strip()]
+
+
+def _filter_details(
+    details: list[dict] | None, needles: list[str]
+) -> list[dict] | None:
+    """Keep only log lines that mention one of ``needles``.
+
+    Quick actions share a log tab, so a burst of concurrent work otherwise puts
+    another file's lines in this task's details. The media name is in every
+    line the task itself logs, which makes it a reliable scope.
+    """
+    if not needles:
+        return details
+    return [
+        item
+        for item in (details or [])
+        if any(
+            needle in str(item.get("message") or "").casefold()
+            for needle in needles
+        )
+    ]
+
+
 def _visible(event: dict, user: str | None) -> bool:
     owner = event.get("user")
     return owner is None or owner == user
@@ -171,6 +204,7 @@ def publish(
     started: float | None = None,
     details: list[dict] | None = None,
     duration: float | None = None,
+    detail_match: str | list[str] | tuple[str, ...] | None = None,
 ) -> int | None:
     """Record one notification and return its id (or ``None`` on failure).
 
@@ -178,12 +212,17 @@ def publish(
     given, the task's recent log lines (since ``started``, or the last few
     minutes for a quick action) are attached so clicking the notification shows
     what actually happened, warnings and all.
+
+    ``detail_match`` narrows those lines to ones mentioning the file(s) the task
+    worked on (case-insensitive). Tasks on one tab run concurrently, so without
+    it a quick action can attach another file's log lines to its result.
     """
     global _next_id
     try:
         if details is None and tab:
             since = started if started else time.time() - DETAIL_WINDOW_SECONDS
             details = logs.recent(tab, since=since, limit=MAX_DETAIL_LINES)
+        details = _filter_details(details, _detail_filters(detail_match))
         with _lock:
             _load_locked()
             event = {
