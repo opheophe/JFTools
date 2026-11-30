@@ -44,13 +44,10 @@ function aboutRenderChangelog(data, entries) {
   }
 
   const repo = data.github_url || "https://github.com/opheophe/JFTools";
-  const installed = entries.some((entry) => entry.version === data.version)
-    ? data.version
-    : entries[0].version;
 
   entries.forEach((entry) => {
     const item = el("details", { class: "about-release" });
-    item.open = entry.version === installed;
+    item.open = true;
 
     const summary = el("summary");
     summary.appendChild(el("span", {
