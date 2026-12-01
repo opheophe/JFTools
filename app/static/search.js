@@ -255,13 +255,21 @@ function seRenderFocus() {
   }
 }
 
-function seFocusClear() {
+// Leave the focus view. Called by "Show all" and whenever a filter or profile
+// is applied: picking a filter means the user wants to see that selection, not
+// the single linked item.
+function seDropFocus() {
+  if (!SE.focus) return;
   SE.focus = null;
-  SE.page = 1;
   const url = new URL(window.location.href);
   url.searchParams.delete("item");
   url.searchParams.delete("path");
   history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
+function seFocusClear() {
+  seDropFocus();
+  SE.page = 1;
   seRenderFocus();
   renderSeTable();
 }
@@ -653,7 +661,7 @@ async function seScan() {
 // ---- init ------------------------------------------------------------------
 
 function bindSeControls() {
-  const onFilter = () => { SE.page = 1; saveFilters(); renderSeTable(); };
+  const onFilter = () => { seDropFocus(); SE.page = 1; saveFilters(); renderSeTable(); };
 
   SE.ms.lib = MultiSelect(document.getElementById("se-lib"), [], (vals) => {
     SE.filters.lib = vals; onFilter();
@@ -720,6 +728,7 @@ document.addEventListener("DOMContentLoaded", () => {
     "search",
     () => ({ filters: SE.filters, sort: SE.sort }),
     (p) => {
+      seDropFocus();
       const f = (p && p.filters) ? p.filters : (p || {});
       SE.filters = {
         lib: Array.isArray(f.lib) ? f.lib : [],
