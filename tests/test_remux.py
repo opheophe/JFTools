@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import app.remux as remux
 import app.audio as audio
+import app.media_edit as media_edit
 
 
 def _allow_validation(monkeypatch, error=None):
@@ -14,6 +15,7 @@ def _allow_validation(monkeypatch, error=None):
     fake = lambda ffprobe, path: error  # noqa: E731
     monkeypatch.setattr(remux, "_validate_media", fake)
     monkeypatch.setattr(audio, "_validate_media", fake)
+    monkeypatch.setattr(media_edit, "_validate_media", fake)
 
 
 def _fake_ffmpeg(monkeypatch, payload=b"new", returncode=0, stderr=""):

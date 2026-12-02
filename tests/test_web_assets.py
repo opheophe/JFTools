@@ -48,12 +48,12 @@ def test_asset_token_uses_the_baked_version(tmp_path, monkeypatch):
 
 def test_static_urls_carry_the_asset_token():
     html = web.templates.env.get_template("login.html").render()
-    assert "/static/app.css?v=" in html
+    assert "/static/app-base.css?v=" in html
 
 
 async def test_static_assets_must_be_revalidated():
     async with _client() as client:
-        resp = await client.get("/static/app.js")
+        resp = await client.get("/static/app-core.js")
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-cache"
 

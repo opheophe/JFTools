@@ -336,7 +336,7 @@ def test_classify_forced_or_tiny_unknown_is_not_acceptable_unknown():
 
 
 def test_scans_map_rebuilds_flags_with_current_preferences(monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     entry = {
         "scanned": True,
@@ -356,7 +356,7 @@ def test_scans_map_rebuilds_flags_with_current_preferences(monkeypatch):
 
 
 def test_scans_map_refreshes_audio_names_from_cached_titles(monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     track = {
         "index": 1, "lang": "English", "name": "English (Opus stereo)*",
@@ -382,7 +382,7 @@ def test_scans_map_refreshes_audio_names_from_cached_titles(monkeypatch):
 def test_load_state_marks_old_unknown_languages_for_one_reprobe(
     tmp_path, monkeypatch
 ):
-    import app.subtitles as sub
+    import app.scan as sub
 
     store = {
         "version": 3,
@@ -433,7 +433,7 @@ def test_load_state_marks_old_unknown_languages_for_one_reprobe(
 
 
 def test_load_state_does_not_reprobe_after_version_four(tmp_path, monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     scans = tmp_path / "scans.json"
     scans.write_text(
@@ -456,7 +456,7 @@ def test_load_state_does_not_reprobe_after_version_four(tmp_path, monkeypatch):
 
 
 def test_scans_map_hides_stale_lines_for_unscanned_entries(monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     monkeypatch.setitem(sub._state, "files", {
         "/x.mkv": {
@@ -554,7 +554,7 @@ def _scanned_entry(path, external=None, folder=False):
 
 
 def test_changed_entries_flags_new_sidecar(tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     movie = tmp_path / "movie.mkv"
     movie.write_bytes(b"")
@@ -570,7 +570,7 @@ def test_changed_entries_flags_new_sidecar(tmp_path):
 
 
 def test_changed_entries_flags_removed_sidecar(tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     movie = tmp_path / "movie.mkv"
     movie.write_bytes(b"")
@@ -579,7 +579,7 @@ def test_changed_entries_flags_removed_sidecar(tmp_path):
 
 
 def test_changed_entries_ignores_order(tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     movie = tmp_path / "movie.mkv"
     movie.write_bytes(b"")
@@ -595,7 +595,7 @@ def test_changed_entries_ignores_order(tmp_path):
 
 
 def test_changed_entries_skips_unscanned_and_folders(tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     movie = tmp_path / "movie.mkv"
     movie.write_bytes(b"")
@@ -613,7 +613,7 @@ def test_changed_entries_skips_unscanned_and_folders(tmp_path):
 
 
 def test_changed_entries_keeps_data_when_folder_unreachable(tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     missing = tmp_path / "gone" / "movie.mkv"
     files = {str(missing): _scanned_entry(str(missing), [_ext(file="movie.en.srt")])}
@@ -623,7 +623,7 @@ def test_changed_entries_keeps_data_when_folder_unreachable(tmp_path):
 
 def test_changed_entries_lists_each_folder_once(tmp_path, monkeypatch):
     """A season folder holds many episodes: one listing must serve them all."""
-    import app.subtitles as sub
+    import app.scan as sub
 
     rows = []
     files = {}
@@ -650,7 +650,7 @@ def test_changed_entries_lists_each_folder_once(tmp_path, monkeypatch):
 async def test_scan_reprobes_an_item_whose_subtitle_appeared(monkeypatch, tmp_path):
     """The whole point: an already-scanned file with a new sidecar is probed
     again by the normal media scan, without a full scan."""
-    import app.subtitles as sub
+    import app.scan as sub
     from app.jellyfin_id import _state as id_state
 
     movie = tmp_path / "movie.mkv"
@@ -687,7 +687,7 @@ async def test_scan_reprobes_an_item_whose_subtitle_appeared(monkeypatch, tmp_pa
 
 async def test_full_scan_skips_the_check(monkeypatch, tmp_path):
     """Every file is re-probed anyway, so the check would be wasted I/O."""
-    import app.subtitles as sub
+    import app.scan as sub
     from app.jellyfin_id import _state as id_state
 
     movie = tmp_path / "movie.mkv"
@@ -770,7 +770,7 @@ def test_probe_one_rejects_other_special_files():
 
 
 def test_probe_one_success_marks_scanned(monkeypatch, tmp_path):
-    import app.subtitles as sub
+    import app.scan as sub
 
     f = tmp_path / "movie.mkv"
     f.write_bytes(b"")
@@ -800,7 +800,7 @@ def test_subtitles_ok_getter_is_callable():
 
 
 def test_prune_to_paths_drops_orphaned_entries_and_marks(monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     monkeypatch.setattr(sub, "_save_state", lambda: None)
     files_before = dict(sub._state["files"])
@@ -818,7 +818,7 @@ def test_prune_to_paths_drops_orphaned_entries_and_marks(monkeypatch):
 
 
 async def test_rescan_one_without_ffprobe(monkeypatch):
-    import app.subtitles as sub
+    import app.scan as sub
 
     monkeypatch.setattr(sub, "resolve_ffprobe", lambda: None)
     entry = await sub.rescan_one("/x/y.mkv")
@@ -829,7 +829,7 @@ async def test_rescan_one_without_ffprobe(monkeypatch):
 async def test_rescan_one_returns_the_stored_entry(monkeypatch, tmp_path):
     """The Search table applies the rescan response in place, so the entry it
     gets back has to be the one scans_map() serves, keyed by the path."""
-    import app.subtitles as sub
+    import app.scan as sub
 
     f = tmp_path / "movie.mkv"
     f.write_bytes(b"")
@@ -851,7 +851,7 @@ async def test_scan_clears_not_scanned_for_series_folders(monkeypatch, tmp_path)
     """A series row's Path is its folder, which can never be probed. It used to
     fail as "not a file" on every scan, so the Search tab kept listing it as
     Not scanned forever; it must come out scanned instead."""
-    import app.subtitles as sub
+    import app.scan as sub
     from app.jellyfin_id import _state as id_state
 
     show = tmp_path / "Some Show"

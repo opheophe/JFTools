@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, Form, Header
 from fastapi.responses import JSONResponse
 
 from . import notifications
-from .audio import (
+from .media_edit import (
     _backup_path,
     _commit_media,
     _copy_media_metadata,

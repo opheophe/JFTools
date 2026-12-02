@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 import app.audio as audio
-import app.subtitles as sub
+import app.media_edit as media_edit
+import app.scan as sub
 from app.config import config
 
 
@@ -484,7 +485,7 @@ def test_ffmpeg_copy_accepts_a_valid_file_after_a_transient_close_error(
         )
 
     monkeypatch.setattr(audio.subprocess, "run", fake_run)
-    monkeypatch.setattr(audio, "_validate_media", lambda ffprobe, path: None)
+    monkeypatch.setattr(media_edit, "_validate_media", lambda ffprobe, path: None)
 
     ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, "ffprobe", str(tmp))
 
@@ -530,7 +531,7 @@ def test_ffmpeg_copy_retries_an_incomplete_transient_failure(tmp_path, monkeypat
         return results.pop(0)
 
     monkeypatch.setattr(audio.subprocess, "run", fake_run)
-    monkeypatch.setattr(audio, "_validate_media", lambda ffprobe, path: "not valid")
+    monkeypatch.setattr(media_edit, "_validate_media", lambda ffprobe, path: "not valid")
     monkeypatch.setattr(audio.time, "sleep", lambda seconds: None)
 
     ok, err = audio._run_ffmpeg_copy(["ffmpeg"], 10, "ffprobe", str(tmp))
@@ -1073,7 +1074,7 @@ def test_internal_rewrite_restores_the_original_when_the_swap_fails(
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr(audio.subprocess, "run", fake_run)
-    real_rename = audio._retry_rename
+    real_rename = media_edit._retry_rename
     calls = []
 
     def flaky_rename(src, dst):
@@ -1082,7 +1083,7 @@ def test_internal_rewrite_restores_the_original_when_the_swap_fails(
             raise OSError(errno.EACCES, "Permission denied", src, dst)
         return real_rename(src, dst)
 
-    monkeypatch.setattr(audio, "_retry_rename", flaky_rename)
+    monkeypatch.setattr(media_edit, "_retry_rename", flaky_rename)
 
     ok, err = audio._rewrite_tracks("ffmpeg", str(video), {1}, [], [])
 
@@ -1103,7 +1104,7 @@ def test_internal_rewrite_keeps_a_backup_when_restore_also_fails(
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr(audio.subprocess, "run", fake_run)
-    real_rename = audio._retry_rename
+    real_rename = media_edit._retry_rename
     calls = []
 
     def flaky_rename(src, dst):
@@ -1112,7 +1113,7 @@ def test_internal_rewrite_keeps_a_backup_when_restore_also_fails(
             raise OSError(errno.EACCES, "Permission denied", src, dst)
         return real_rename(src, dst)
 
-    monkeypatch.setattr(audio, "_retry_rename", flaky_rename)
+    monkeypatch.setattr(media_edit, "_retry_rename", flaky_rename)
 
     ok, err = audio._rewrite_tracks("ffmpeg", str(video), {1}, [], [])
 
@@ -1136,7 +1137,7 @@ def test_internal_rewrite_rejects_invalid_output_before_the_swap(
 
     monkeypatch.setattr(audio.subprocess, "run", fake_run)
     monkeypatch.setattr(
-        audio, "_probe_streams",
+        media_edit, "_probe_streams",
         lambda ff, path: ([], [], 0.0, "Invalid data found"),
     )
 
@@ -1214,7 +1215,7 @@ def test_recover_previous_swap_discards_a_bad_replacement(tmp_path, monkeypatch)
     backup = Path(audio._backup_path(str(video)))
     backup.write_bytes(b"original")
     monkeypatch.setattr(
-        audio, "_validate_media",
+        media_edit, "_validate_media",
         lambda ffprobe, path: "bad" if path == str(video) else None,
     )
 

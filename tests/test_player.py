@@ -12,7 +12,7 @@ import time
 import httpx
 import pytest
 
-from app import player
+from app import player, player_cache, player_hls, player_media
 from app.config import config
 from app.main import app
 from app.web import require_login
@@ -32,7 +32,7 @@ def logged_in():
 @pytest.fixture
 def media_root(tmp_path, monkeypatch):
     """One tmp dir acting as the only browsable media root."""
-    monkeypatch.setattr(player, "browser_roots", lambda: [str(tmp_path)])
+    monkeypatch.setattr(player_media, "browser_roots", lambda: [str(tmp_path)])
     monkeypatch.setattr(config.settings, "path_maps", [])
     return tmp_path
 
@@ -124,7 +124,7 @@ def test_image_subtitle_files_are_refused(tmp_path):
 def test_vobsub_sub_file_is_refused_as_image_subtitles(tmp_path, monkeypatch):
     (tmp_path / "movie.mp4").write_bytes(b"x")
     (tmp_path / "movie.en.sub").write_bytes(b"\x00" * 4096)
-    monkeypatch.setattr(player, "_probe_sub_codec", lambda full: "dvd_subtitle")
+    monkeypatch.setattr(player_media, "_probe_sub_codec", lambda full: "dvd_subtitle")
     with pytest.raises(player.SubError) as exc:
         player._vtt_external(str(tmp_path / "movie.mp4"), "movie.en.sub")
     assert "image-based subtitles" in str(exc.value)
@@ -133,14 +133,14 @@ def test_vobsub_sub_file_is_refused_as_image_subtitles(tmp_path, monkeypatch):
 def test_microdvd_sub_file_converts_with_its_demuxer(tmp_path, monkeypatch):
     (tmp_path / "movie.mp4").write_bytes(b"x")
     (tmp_path / "movie.en.sub").write_text("{25}{100}Hello\n", encoding="utf-8")
-    monkeypatch.setattr(player, "_probe_sub_codec", lambda full: "microdvd")
+    monkeypatch.setattr(player_media, "_probe_sub_codec", lambda full: "microdvd")
     seen = {}
 
     def fake_convert(args):
         seen["args"] = args
         return "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nHello\n"
 
-    monkeypatch.setattr(player, "_ffmpeg_to_vtt", fake_convert)
+    monkeypatch.setattr(player_media, "_ffmpeg_to_vtt", fake_convert)
     text = player._vtt_external(str(tmp_path / "movie.mp4"), "movie.en.sub")
     assert text.startswith("WEBVTT")
     assert seen["args"] == ["-f", "microdvd", "-i", str(tmp_path / "movie.en.sub")]
@@ -157,7 +157,7 @@ def test_probe_sub_codec_tries_microdvd_and_subviewer(monkeypatch):
             return "microdvd"
         return ""                          # subviewer is not tried further
 
-    monkeypatch.setattr(player, "_probe_codec_with", fake)
+    monkeypatch.setattr(player_media, "_probe_codec_with", fake)
     assert player._probe_sub_codec("x.sub") == "microdvd"
     assert calls == [(), ("-f", "microdvd")]
 
@@ -339,7 +339,7 @@ async def test_tracks_route_reports_audio_the_browser_cannot_decode(
         return ([], [])
 
     monkeypatch.setattr(player, "subtitle_tracks_for", no_tracks)
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     monkeypatch.setattr(
         player, "_audio_info",
         lambda local: {"codec": "dts", "channels": 6, "layout": "5.1(side)"},
@@ -385,7 +385,7 @@ async def test_tracks_route_reports_a_browser_copy_that_already_exists(
         return ([], [])
 
     monkeypatch.setattr(player, "subtitle_tracks_for", no_tracks)
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     monkeypatch.setattr(
         player, "_audio_info", lambda local: {"codec": "dts", "channels": 6, "layout": ""}
     )
@@ -407,7 +407,7 @@ async def test_tracks_route_reports_converted_audio_that_already_exists(
         return ([], [])
 
     monkeypatch.setattr(player, "subtitle_tracks_for", no_tracks)
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     monkeypatch.setattr(
         player, "_audio_info", lambda local: {"codec": "dts", "channels": 6, "layout": ""}
     )
@@ -439,7 +439,7 @@ async def test_tracks_route_reports_whether_jellyfin_can_stream(
         lambda local: {"codec": "h264", "width": 1280, "height": 720, "container": "matroska"},
     )
     monkeypatch.setattr(player, "_duration_for", _fixed_duration(3600.0))
-    monkeypatch.setattr(player, "_library_row", lambda p: {"id": "abc123"})
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: {"id": "abc123"})
     monkeypatch.setattr(config._settings, "jellyfin_url", "http://jf:8096/")
     monkeypatch.setattr(config._settings, "jellyfin_api_key", "sekret")
 
@@ -467,7 +467,7 @@ async def test_tracks_route_has_no_hls_without_a_jellyfin_item(
     )
     monkeypatch.setattr(player, "_video_info", lambda local: {})
     monkeypatch.setattr(player, "_duration_for", _fixed_duration(0.0))
-    monkeypatch.setattr(player, "_library_row", lambda p: None)
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: None)
     monkeypatch.setattr(config._settings, "jellyfin_url", "http://jf:8096/")
     monkeypatch.setattr(config._settings, "jellyfin_api_key", "sekret")
 
@@ -477,17 +477,17 @@ async def test_tracks_route_has_no_hls_without_a_jellyfin_item(
 
 
 def test_hls_available_needs_a_row_and_jellyfin(monkeypatch):
-    monkeypatch.setattr(player, "_library_row", lambda p: {"id": "abc123"})
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: {"id": "abc123"})
     monkeypatch.setattr(config._settings, "jellyfin_url", "http://jf:8096/")
     monkeypatch.setattr(config._settings, "jellyfin_api_key", "sekret")
     assert player._hls_available("/Media/Movie (2020).mkv") is True
 
     # No library row -> no HLS.
-    monkeypatch.setattr(player, "_library_row", lambda p: None)
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: None)
     assert player._hls_available("/Media/Movie (2020).mkv") is False
 
     # Jellyfin unconfigured -> no HLS, even with a row.
-    monkeypatch.setattr(player, "_library_row", lambda p: {"id": "abc123"})
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: {"id": "abc123"})
     monkeypatch.setattr(config._settings, "jellyfin_url", "")
     monkeypatch.setattr(config._settings, "jellyfin_api_key", "")
     assert player._hls_available("/Media/Movie (2020).mkv") is False
@@ -511,7 +511,7 @@ def test_asset_urls_round_trip_through_base64():
 
 
 def test_asset_url_drops_the_api_key_and_uses_the_configured_origin(monkeypatch):
-    monkeypatch.setattr(player, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
+    monkeypatch.setattr(player_hls, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
     url = player._asset_url(
         "tok", "http://docker-jellyfin:8096/Videos/abc/seg0.ts?api_key=sekret&x=1"
     )
@@ -531,7 +531,7 @@ def test_asset_url_drops_the_api_key_and_uses_the_configured_origin(monkeypatch)
 
 
 def test_rewrite_playlist_points_every_uri_at_the_proxy(monkeypatch):
-    monkeypatch.setattr(player, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
+    monkeypatch.setattr(player_hls, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
     text = (
         "#EXTM3U\n"
         "#EXT-X-VERSION:3\n"
@@ -564,7 +564,7 @@ def test_rewrite_playlist_points_every_uri_at_the_proxy(monkeypatch):
 
 
 def test_safe_upstream_rejects_other_hosts(monkeypatch):
-    monkeypatch.setattr(player, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
+    monkeypatch.setattr(player_hls, "_jellyfin_parts", lambda: player.urllib.parse.urlsplit("http://jf:8096/"))
     assert player._safe_upstream("http://jf:8096/Videos/abc/seg.ts") == (
         "http://jf:8096/Videos/abc/seg.ts"
     )
@@ -576,7 +576,7 @@ def test_safe_upstream_rejects_other_hosts(monkeypatch):
 
 def test_absolute_jellyfin_keeps_a_configured_path_prefix(monkeypatch):
     monkeypatch.setattr(
-        player, "_jellyfin_parts",
+        player_hls, "_jellyfin_parts",
         lambda: player.urllib.parse.urlsplit("http://host:8096/jellyfin"),
     )
     assert player._absolute_jellyfin("/Videos/abc/master.m3u8") == (
@@ -624,8 +624,8 @@ def _hls_prereqs(monkeypatch, playback):
     import app.media as media
 
     fake = _FakeJellyfin(playback)
-    monkeypatch.setattr(player, "get_client", lambda: fake)
-    monkeypatch.setattr(player, "_library_row", lambda p: {"id": "abc123"})
+    monkeypatch.setattr(player_hls, "get_client", lambda: fake)
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: {"id": "abc123"})
     monkeypatch.setattr(config._settings, "jellyfin_url", "http://jf:8096/")
     monkeypatch.setattr(config._settings, "jellyfin_api_key", "sekret")
     monkeypatch.setattr(media, "_any_user", _any_user("user1"))
@@ -695,7 +695,7 @@ async def test_start_hls_session_falls_back_to_the_master_playlist(monkeypatch):
 
 async def test_start_hls_session_needs_a_library_item(monkeypatch):
     _hls_prereqs(monkeypatch, {"MediaSources": []})
-    monkeypatch.setattr(player, "_library_row", lambda p: None)
+    monkeypatch.setattr(player_hls, "_library_row", lambda p: None)
     with pytest.raises(player.JellyfinError):
         await player._start_hls_session("/Media/Movie.mkv")
 
@@ -767,7 +767,7 @@ async def test_hls_master_route_rewrites_the_playlist(logged_in, monkeypatch):
             "http://jf:8096/Videos/abc123/main.m3u8?PlaySessionId=play1",
         )
 
-    monkeypatch.setattr(player, "_fetch_hls_text", fake_fetch)
+    monkeypatch.setattr(player_hls, "_fetch_hls_text", fake_fetch)
     try:
         async with _client() as client:
             resp = await client.get(f"/api/player/hls/{token}/master.m3u8")
@@ -801,8 +801,8 @@ async def test_hls_asset_route_streams_a_segment(logged_in, monkeypatch):
         def auth_headers(self):
             return {"Authorization": 'MediaBrowser Token="sekret"'}
 
-    monkeypatch.setattr(player, "get_client", lambda: _Client())
-    monkeypatch.setattr(player, "get_stream_client", lambda: http)
+    monkeypatch.setattr(player_hls, "get_client", lambda: _Client())
+    monkeypatch.setattr(player_hls, "get_stream_client", lambda: http)
     token = "tok123"
     _add_hls_session(token)
     asset = player._encode_asset("http://jf:8096/Videos/abc123/main0.ts")
@@ -850,7 +850,7 @@ def test_pick_default_skips_unplayable_tracks_and_falls_back(monkeypatch):
 
 def test_prepared_file_is_none_until_one_exists(media_root, monkeypatch):
     video = _video(media_root)
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     assert player._prepared_file(str(video)) is None
 
     cached = player._cache_file(str(video), str(video))
@@ -862,8 +862,8 @@ def test_prepared_file_is_none_until_one_exists(media_root, monkeypatch):
 def test_prune_play_cache_drops_old_and_oversized_files(media_root, monkeypatch):
     cache = media_root / "cache"
     cache.mkdir()
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: cache)
-    monkeypatch.setattr(player, "_cache_limits", lambda: (7 * 24 * 3600, 10))
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: cache)
+    monkeypatch.setattr(player_cache, "_cache_limits", lambda: (7 * 24 * 3600, 10))
 
     old = cache / "old.mp4"
     old.write_bytes(b"x" * 8)
@@ -890,8 +890,8 @@ def test_prune_play_cache_drops_old_and_oversized_files(media_root, monkeypatch)
 def test_prune_play_cache_keeps_the_newest_copy_even_over_the_cap(media_root, monkeypatch):
     cache = media_root / "cache"
     cache.mkdir()
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: cache)
-    monkeypatch.setattr(player, "_cache_limits", lambda: (7 * 24 * 3600, 10))
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: cache)
+    monkeypatch.setattr(player_cache, "_cache_limits", lambda: (7 * 24 * 3600, 10))
 
     now = time.time()
     older = cache / "older.mp4"
@@ -912,7 +912,7 @@ def test_prune_play_cache_keeps_the_newest_copy_even_over_the_cap(media_root, mo
 def test_prune_play_cache_uses_the_configured_retention(media_root, monkeypatch):
     cache = media_root / "cache"
     cache.mkdir()
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: cache)
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: cache)
     monkeypatch.setattr(config._settings, "play_cache_keep_days", 7)
     monkeypatch.setattr(config._settings, "play_cache_max_gb", 5)
 
@@ -997,9 +997,9 @@ def test_audio_info_probes_a_file_once(media_root, monkeypatch):
         calls.append(local)
         return {"codec": "dts", "channels": 6, "layout": "5.1(side)"}
 
-    monkeypatch.setattr(player, "_AUDIO_CACHE", {})
-    monkeypatch.setattr(player, "resolve_ffprobe", lambda: "ffprobe")
-    monkeypatch.setattr(player, "_probe_audio", fake_probe)
+    monkeypatch.setattr(player_media, "_AUDIO_CACHE", {})
+    monkeypatch.setattr(player_media, "resolve_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(player_media, "_probe_audio", fake_probe)
 
     assert player._audio_info(str(video))["codec"] == "dts"
     assert player._audio_info(str(video))["codec"] == "dts"
@@ -1008,17 +1008,17 @@ def test_audio_info_probes_a_file_once(media_root, monkeypatch):
 
 def test_audio_info_does_not_remember_a_failed_probe(media_root, monkeypatch):
     video = _video(media_root)
-    monkeypatch.setattr(player, "_AUDIO_CACHE", {})
-    monkeypatch.setattr(player, "resolve_ffprobe", lambda: "ffprobe")
-    monkeypatch.setattr(player, "_probe_audio", lambda ffprobe, local: None)
+    monkeypatch.setattr(player_media, "_AUDIO_CACHE", {})
+    monkeypatch.setattr(player_media, "resolve_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(player_media, "_probe_audio", lambda ffprobe, local: None)
     assert player._audio_info(str(video)) is None
     assert player._AUDIO_CACHE == {}
 
 
 def test_audio_info_without_ffprobe_is_unknown(media_root, monkeypatch):
     video = _video(media_root)
-    monkeypatch.setattr(player, "_AUDIO_CACHE", {})
-    monkeypatch.setattr(player, "resolve_ffprobe", lambda: None)
+    monkeypatch.setattr(player_media, "_AUDIO_CACHE", {})
+    monkeypatch.setattr(player_media, "resolve_ffprobe", lambda: None)
     assert player._audio_info(str(video)) is None
 
 
@@ -1040,7 +1040,7 @@ def test_audio_copy_reason_flags_only_what_no_browser_can_decode():
 
 async def test_audio_route_serves_the_converted_track(logged_in, media_root, monkeypatch):
     video = _video(media_root, name="movie.mkv")
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     cached = player._companion_file(str(video), str(video))
     cached.parent.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(b"m4a-audio")
@@ -1072,7 +1072,7 @@ async def test_prepare_audio_kind_starts_an_audio_conversion(
     logged_in, media_root, monkeypatch
 ):
     video = _video(media_root, name="movie.mkv")
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     monkeypatch.setattr(player, "resolve_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(player, "_prepare_task", None)
     monkeypatch.setattr(
@@ -1102,7 +1102,7 @@ async def test_prepare_audio_kind_reports_an_existing_conversion(
     logged_in, media_root, monkeypatch
 ):
     video = _video(media_root, name="movie.mkv")
-    monkeypatch.setattr(player, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
     cached = player._companion_file(str(video), str(video))
     cached.parent.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(b"m4a")

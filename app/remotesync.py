@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import httpx
 
-from . import jellyfin_id, subtitles
+from . import jellyfin_id, scan_store
 from .logs import log
 
 
@@ -61,7 +61,7 @@ def apply_export(data: dict) -> dict:
     id_state["last_sync"] = media.get("last_sync")
     jellyfin_id._save_state()
 
-    sub_state = subtitles._state
+    sub_state = scan_store._state
     sub_state["files"] = {
         k: v for k, v in files.items() if isinstance(k, str) and isinstance(v, dict)
     }
@@ -69,7 +69,7 @@ def apply_export(data: dict) -> dict:
     sub_state["ok"] = [p for p in (ok or []) if isinstance(p, str)]
     sub_state["full_scan_at"] = scans.get("full_scan_at")
     sub_state["change_scan_at"] = scans.get("change_scan_at")
-    subtitles._save_state()
+    scan_store._save_state()
 
     log(
         "Remote sync",

@@ -1,0 +1,161 @@
+/* collapsible card headers */
+.card > h2 {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.card > h2::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.card > h2:hover { color: var(--accent); }
+.card > h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.card.collapsed > *:not(h2) { display: none; }
+.card.collapsed > h2 { margin-bottom: 0; }
+.card.collapsed > h2::after { content: "▸"; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--btn);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+
+/* Action colours used across the app:
+   primary   - blue fill, the main action in a view, form or dialog
+   btn-run   - green, starts a scan, job, playback or other background work
+   btn-edit  - yellow, changes existing data or configuration
+   btn-danger - red, destructive or irreversible actions
+   default   - neutral, for navigation, cancel, test and secondary actions */
+button.primary, a.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover, a.btn.primary:hover { background: var(--accent-hover); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.link {
+  background: none;
+  border: none;
+  color: var(--muted);
+  padding: 0;
+}
+button.link:hover { color: var(--text); }
+
+a.btn {
+  display: inline-block;
+  font: inherit;
+  color: var(--text);
+  background: var(--btn);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0.45rem 0.8rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+a.btn:hover { border-color: var(--accent); }
+
+.inline { display: inline; margin: 0; }
+
+.result {
+  margin-top: 1rem;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  font-size: 0.9rem;
+  overflow-x: auto;
+}
+.result h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+
+.result table { border-collapse: collapse; width: 100%; }
+.result th, .result td {
+  text-align: left;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.result th { color: var(--muted); font-weight: 600; }
+
+.result .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; }
+.result .kv .k { color: var(--muted); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 2rem; }
+.kv .k { color: var(--muted); }
+
+.spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 2px solid var(--muted);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.error { color: var(--danger); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+
+/* forms */
+form { margin-top: 1rem; max-width: 520px; }
+label { display: block; margin-top: 1rem; font-weight: 600; }
+input[type="text"], input[type="password"] {
+  width: 100%;
+  margin-top: 0.35rem;
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+input:focus { outline: none; border-color: var(--accent); }
+.row { display: flex; gap: 0.75rem; margin-top: 1.25rem; }
+
+/* media-path mapping rows (Settings) */
+.paths-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; flex-wrap: wrap; }
+.paths-row input[type="text"] { flex: 0 0 240px; width: auto; margin-top: 0; }
+.paths-head { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; color: var(--muted); font-size: 0.8rem; font-weight: 600; flex-wrap: wrap; }
+.paths-head > span:not(.paths-head-arrow) { flex: 0 0 240px; }
+.path-arrow { color: var(--muted); }
+.path-test { color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+
+/* login */
+.login-body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+.login-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 2rem; width: 100%; max-width: 380px; }
+.login-box .brand { margin: 0 0 1rem; }
+.login-box .error { margin-top: 1rem; }
+
+/* page sections */
+section.card { margin-top: 1.25rem; }
+
+.card table { border-collapse: collapse; width: 100%; margin-top: 0.75rem; }
+.card th, .card td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.card th { color: var(--muted); font-weight: 600; }
+.card td.nowrap { white-space: nowrap; }
+.card td .name-sub { font-size: 0.82em; margin-top: 0.15rem; }
+
+.total-row td { font-weight: 700; border-top: 2px solid var(--border); }
+
+/* small buttons (Libraries scan, Movie Match pager) */
+.scan-btn, .page-btn { padding: 0.25rem 0.7rem; font-size: 0.85rem; }
+.scan-btn { min-width: 88px; text-align: center; }
+
+/* page-level action bar shared by Libraries, Users, Movie Match */
+.page-head { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
+.page-head .error { margin: 0; }
+
+/* activity / progress */
+.task { margin-bottom: 0.9rem; }
+.task-label { font-weight: 600; margin-bottom: 0.3rem; }
+.task-progress { font-size: 0.85rem; }
+.progress { height: 10px; background: var(--inset); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.progress-fill { height: 100%; background: var(--accent); transition: width 0.4s ease; }
+
+.activity-heading { margin: 1.25rem 0 0.5rem; font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+

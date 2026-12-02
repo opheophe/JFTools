@@ -9,7 +9,8 @@ import pytest
 
 import app.jellyfin_id as jellyfin_id
 import app.opensubtitles as osmod
-import app.subtitles as sub
+import app.subtitle_files as sub
+import app.subtitle_search as subtitle_search
 from app import notifications
 from app.config import config
 from app.opensubtitles import (
@@ -472,7 +473,7 @@ def os_env(tmp_path, monkeypatch):
         },
     )
     # Keep the tests off the real data/subtitles.json and free of cross-test bleed.
-    monkeypatch.setattr(sub, "_save_state", lambda: None)
+    monkeypatch.setattr(subtitle_search, "_save_state", lambda: None)
     monkeypatch.setitem(sub._state, "files", {})
     monkeypatch.setitem(sub._state, "ok", [])
     return media

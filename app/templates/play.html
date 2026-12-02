@@ -6,7 +6,12 @@
   <title>{{ file }} — JFTools player</title>
   <link rel="icon" href="/resources/icon.ico">
   <link rel="icon" type="image/png" href="/resources/icon.png">
-  <link rel="stylesheet" href="/static/app.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-base.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-components.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-tables.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-dialogs.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-notifications.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-formats.css?v={{ asset }}">
 </head>
 <body class="play-body">
   <main class="play">
@@ -62,6 +67,7 @@
     };
   </script>
   <script src="/static/hls.min.js?v={{ asset }}"></script>
-  <script src="/static/play.js?v={{ asset }}"></script>
+  <script src="/static/play-core.js?v={{ asset }}"></script>
+  <script src="/static/play-audio.js?v={{ asset }}"></script>
 </body>
 </html>

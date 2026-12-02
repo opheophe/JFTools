@@ -25,13 +25,13 @@ def _keep_test_writes_out_of_the_scan_store(tmp_path, monkeypatch):
     first save also removes the legacy file after a migration. That is real
     user data, so no test may touch it.
     """
-    from app import subtitles
+    from app import scan_store
 
-    monkeypatch.setattr(subtitles, "_SCANS_FILE", tmp_path / "scans.json")
-    monkeypatch.setattr(subtitles, "_LEGACY_SUBS_FILE", tmp_path / "subtitles.json")
+    monkeypatch.setattr(scan_store, "_SCANS_FILE", tmp_path / "scans.json")
+    monkeypatch.setattr(scan_store, "_LEGACY_SUBS_FILE", tmp_path / "subtitles.json")
     # The in-memory state came from the real store at import; never let an
     # unpatched save treat it as a migration and unlink anything.
-    monkeypatch.setitem(subtitles._state, "legacy", False)
+    monkeypatch.setitem(scan_store._state, "legacy", False)
 
 
 @pytest.fixture(autouse=True)

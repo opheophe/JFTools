@@ -1,0 +1,89 @@
+:root {
+  --bg: #10141a;
+  --panel: #1a2029;
+  --inset: #141a22;
+  --border: #2a333f;
+  --text: #e6ebf2;
+  --muted: #93a1b3;
+  --accent: #4f8cff;
+  --accent-hover: #6ba0ff;
+  --danger: #ff6b6b;
+  --ok: #3ecf8e;
+  --warn: #e0b84c;
+  --warn-border: #b89b3c;
+  --fire: #ff7a18;
+  --fire-hover: #ff9440;
+  --rescan: #e0a458;
+  --teal: #4fc3d9;
+  --magenta: #d97ad1;
+  --violet: #b48cff;
+  --btn: #232c38;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1.25rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand { font-weight: 700; font-size: 1.1rem; display: flex; align-items: center; gap: 0.5rem; }
+.brand-logo { width: 40px; height: 40px; flex-shrink: 0; }
+.brand-logo-lg { width: 40px; height: 40px; }
+
+.topbar nav { display: flex; align-items: center; gap: 1rem; }
+.topbar nav a { color: var(--muted); text-decoration: none; }
+.topbar nav a:hover { color: var(--text); }
+.topbar nav a.active { color: var(--text); font-weight: 600; }
+.update-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  margin-left: 5px;
+  vertical-align: 1px;
+}
+.update-dot[hidden] { display: none; }
+
+.watch-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: 5px;
+  vertical-align: 1px;
+}
+.watch-dot.watching { background: var(--ok); }
+.watch-dot.paused   { background: var(--warn); }
+.watch-dot.idle     { background: var(--danger); }
+.watch-dot[hidden]  { display: none; }
+
+main { margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+
+h1 { font-size: 1.5rem; margin: 0 0 0.25rem; }
+.muted { color: var(--muted); }
+.hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.25rem; }
+code { background: var(--border); padding: 0 0.25rem; border-radius: 4px; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem;
+}
+.card h2 { margin: 0 0 0.25rem; font-size: 1.1rem; }
+.card .muted { margin: 0 0 0.75rem; font-size: 0.9rem; }
+

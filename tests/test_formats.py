@@ -160,7 +160,7 @@ async def test_formats_page_renders(monkeypatch):
         async with _client() as client:
             response = await client.get("/formats")
         assert response.status_code == 200
-        assert "/static/formats.js" in response.text
+        assert "/static/formats-core.js" in response.text
         assert 'id="fo-device"' in response.text
         assert 'id="fo-probe"' in response.text
         assert 'id="fo-corrupt"' in response.text

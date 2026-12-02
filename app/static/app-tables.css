@@ -1,0 +1,206 @@
+/* Movie Match tab */
+.id-controls { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: flex-end; }
+.id-controls > label { display: flex; flex-direction: column; font-size: 0.85rem; color: var(--muted); gap: 4px; }
+.id-controls input[type="text"] {
+  font: inherit; color: var(--text); background: var(--inset);
+  border: 1px solid var(--border); border-radius: 7px; height: 34px; width: 150px;
+  padding: 0 0.5rem; margin: 0;
+}
+.id-controls select {
+  font: inherit; color: var(--text); background: var(--inset);
+  border: 1px solid var(--border); border-radius: 7px; height: 34px;
+  padding: 0 0.4rem; margin: 0;
+}
+
+/* Filter profile row (Search + Movie Match) */
+.prof-row-host { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+
+/* Focused Search opened from a notification: one media item, saved filters off. */
+.se-focus {
+  display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+  margin-bottom: 0.6rem; padding: 0.4rem 0.6rem;
+  border: 1px solid var(--accent); border-radius: 7px;
+  background: rgba(79, 140, 255, 0.10); font-size: 0.85rem;
+}
+.se-focus[hidden] { display: none; }
+.se-focus strong { color: var(--text); font-weight: 600; }
+.prof-row { display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.prof-btn {
+  font: inherit; font-size: 0.8rem; cursor: pointer;
+  background: var(--btn); color: var(--text);
+  border: 1px solid var(--border); border-radius: 7px;
+  padding: 0.25rem 0.6rem;
+}
+.prof-save { color: var(--ok); border-color: var(--ok); }
+.prof-save:hover { background: rgba(62, 207, 142, 0.12); }
+.prof-del { color: var(--danger); border-color: var(--danger); }
+.prof-del:hover { background: rgba(255, 107, 107, 0.12); }
+.prof-chip { color: var(--accent); border-color: var(--accent); }
+.prof-chip:hover { background: rgba(79, 140, 255, 0.14); }
+.prof-chips { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.prof-status { font-size: 0.75rem; }
+.prof-status.error { color: var(--danger); }
+.prof-del-wrap { position: relative; display: inline-flex; }
+.prof-menu {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; min-width: 170px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.3rem; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+.prof-menu-item {
+  display: block; width: 100%; text-align: left;
+  background: none; border: none; border-radius: 6px;
+  color: var(--text); padding: 0.3rem 0.5rem; font-size: 0.82rem; cursor: pointer;
+}
+.prof-menu-item:hover { background: var(--inset); color: var(--danger); }
+.prof-menu-empty { padding: 0.3rem 0.5rem; font-size: 0.82rem; }
+.id-status { margin-top: 0.75rem; font-size: 0.9rem; }
+#id-progress { margin-top: 0.75rem; }
+.table-wrap { overflow-x: auto; margin-top: 0.75rem; }
+.ok-col { width: 92px; }
+.mark-btn { min-width: 30px; padding: 0.1rem 0.4rem; font-size: 0.9rem; }
+.mini { padding: 0.1rem 0.45rem; font-size: 0.8rem; }
+/* The action pills sit in a fixed-width column: let them wrap onto another
+   line rather than run past the table's right edge. */
+.id-actions { white-space: normal; }
+
+/* Movie Match: Google search dropdown (distinct from the plain text links) */
+/* The bottom margin separates the lines once the pills wrap; the label may
+   break mid-word as a last resort in a very narrow column. */
+.id-google { display: inline-block; margin: 0 0.6rem 0.35rem 0; vertical-align: top; }
+.id-google-btn {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  padding: 0.05rem 0.5rem; font-size: 0.8rem; line-height: 1.6;
+  color: var(--accent); background: transparent;
+  border: 1px solid var(--accent); border-radius: 999px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.id-google-btn:hover { background: rgba(79, 140, 255, 0.14); }
+.id-google-btn:disabled { opacity: 0.5; cursor: default; }
+.id-google-btn.id-btn-open { color: var(--teal); border-color: var(--teal); }
+.id-google-btn.id-btn-open:hover { background: rgba(79, 195, 217, 0.16); }
+.id-google-btn.id-btn-sync { color: var(--rescan); border-color: var(--rescan); }
+.id-google-btn.id-btn-sync:hover { background: rgba(224, 164, 88, 0.16); }
+.id-google-btn.id-btn-play { color: var(--ok); border-color: var(--ok); }
+.id-google-btn.id-btn-play:hover { background: rgba(62, 207, 142, 0.16); }
+.id-google-btn.id-btn-sfind { color: var(--fire); border-color: var(--fire); }
+.id-google-btn.id-btn-sfind:hover { background: rgba(255, 122, 24, 0.16); }
+.id-google-btn.id-btn-subs { color: var(--magenta); border-color: var(--magenta); }
+.id-google-btn.id-btn-subs:hover { background: rgba(217, 122, 209, 0.16); }
+.id-google-btn.id-btn-audio { color: var(--violet); border-color: var(--violet); }
+.id-google-btn.id-btn-audio:hover { background: rgba(180, 140, 255, 0.16); }
+.id-google-btn.id-btn-libs { color: var(--teal); border-color: var(--teal); }
+.id-google-btn.id-btn-libs:hover { background: rgba(79, 195, 217, 0.16); }
+.id-google-btn.id-btn-google { color: var(--accent); border-color: var(--accent); }
+.id-google-caret { font-size: 0.7rem; }
+.id-google-menu {
+  position: fixed; z-index: 60; min-width: 180px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.3rem; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+.id-google-item {
+  display: block; padding: 0.3rem 0.5rem; border-radius: 6px;
+  color: var(--text); text-decoration: none; font-size: 0.82rem; white-space: nowrap;
+}
+.id-google-item:hover { background: var(--inset); color: var(--accent); }
+.id-google-item-btn {
+  background: none; border: none; width: 100%; text-align: left; cursor: pointer;
+}
+.id-google-item-btn:hover { background: var(--inset); color: var(--accent); }
+
+
+/* table: fill width; cell text wraps instead of truncating */
+#id-table { width: 100%; table-layout: fixed; }
+#id-table th, #id-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+#id-table th:nth-child(1), #id-table td:nth-child(1) { width: 80px; }
+#id-table th:nth-child(4), #id-table td:nth-child(4) { width: 90px; }
+#id-table th:nth-child(5), #id-table td:nth-child(5) { width: 100px; }
+/* A compact column: the pills wrap into a second line instead of reserving a
+   whole line's worth of width. */
+#id-table th:nth-child(8), #id-table td:nth-child(8) { width: 270px; }
+#id-table td.id-actions { overflow: visible; }
+
+/* Libraries tab: the newest items, with the same action pills as the other
+   tabs. The pills wrap onto more lines rather than run past the table edge. */
+#recent-table { width: 100%; table-layout: fixed; }
+#recent-table th, #recent-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+#recent-table th:nth-child(1), #recent-table td:nth-child(1) { width: 100px; }
+#recent-table th:nth-child(2), #recent-table td:nth-child(2) { width: 110px; }
+#recent-table th:nth-child(4), #recent-table td:nth-child(4) { width: 80px; }
+#recent-table th:nth-child(5), #recent-table td:nth-child(5) { width: 60px; }
+#recent-table th:nth-child(6), #recent-table td:nth-child(6) { width: 240px; }
+#recent-table td.id-actions { overflow: visible; }
+/* The table rule above would otherwise beat ".card td.nowrap" and split the
+   date across two lines. */
+#recent-table td.nowrap { white-space: nowrap; }
+
+/* Search tab */
+#se-progress { margin-top: 0.75rem; }
+#se-table { width: 100%; table-layout: fixed; }
+#se-table th, #se-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+#se-table th:nth-child(1), #se-table td:nth-child(1) { width: 80px; }
+#se-table th:nth-child(4), #se-table td:nth-child(4) { width: 150px; }
+#se-table th:nth-child(5), #se-table td:nth-child(5) { width: 90px; }
+/* A share of the width, not a fixed 240px: the user list shrinks with the
+   table instead of keeping its size while the other columns give theirs up. */
+#se-table th:nth-child(6), #se-table td:nth-child(6) { width: 12%; }
+/* A compact column: two pills per line, Open/Sync then Play/Subtitles. */
+#se-table th:nth-child(9), #se-table td:nth-child(9) { width: 170px; }
+#se-table th:nth-child(10), #se-table td:nth-child(10) { width: 230px; }
+#se-table td.id-actions { overflow: visible; }
+#se-table th.sortable { cursor: pointer; user-select: none; }
+#se-table th.sortable:hover { color: var(--text); }
+#se-table th .sort-arrow { margin-left: 0.3rem; color: var(--accent); }
+
+/* File browser */
+.fb-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem; font-size: 0.9rem; }
+.fb-crumb a { color: var(--accent); text-decoration: none; }
+.fb-crumb a:hover { text-decoration: underline; }
+.fb-entry-link { color: var(--accent); text-decoration: none; }
+.fb-entry-link:hover { text-decoration: underline; }
+#fb-table { width: 100%; table-layout: fixed; }
+#fb-table th, #fb-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+#fb-table th:nth-child(1), #fb-table td:nth-child(1) { width: 45%; }
+#fb-table th:nth-child(2), #fb-table td:nth-child(2) { width: 90px; }
+#fb-table th:nth-child(3), #fb-table td:nth-child(3) { width: 150px; }
+#fb-table th:nth-child(4), #fb-table td:nth-child(4) { width: 90px; }
+#fb-table th.sortable { cursor: pointer; user-select: none; }
+#fb-table th.sortable:hover { color: var(--text); }
+#fb-table th .sort-arrow { margin-left: 0.3rem; color: var(--accent); }
+#fb-table tr.fb-hl td { background: rgba(79, 140, 255, 0.12); }
+#fb-table th:nth-child(5), #fb-table td:nth-child(5) { width: 110px; }
+td.fb-actions { white-space: nowrap; }
+.fb-mini-btn {
+  padding: 0.05rem 0.45rem; font-size: 0.85rem; margin-right: 0.3rem;
+  cursor: pointer; border-radius: 6px;
+  background: none; border: 1px solid var(--border); color: var(--text);
+}
+.fb-mini-btn:hover { border-color: var(--accent); color: var(--accent); }
+.fb-mini-btn.fb-edit { color: var(--warn); border-color: var(--warn-border); }
+.fb-mini-btn.fb-edit:hover { border-color: var(--warn); color: var(--warn); background: rgba(224, 184, 76, 0.12); }
+.fb-mini-btn.fb-del { color: var(--danger); border-color: var(--danger); }
+.fb-mini-btn.fb-del:hover { border-color: var(--danger); color: var(--danger); background: rgba(255, 107, 107, 0.12); }
+.fb-banner {
+  display: flex; align-items: center; gap: 0.6rem; margin-top: 0.75rem;
+  background: var(--panel); border: 1px solid var(--warn-border); border-radius: 8px;
+  padding: 0.5rem 0.75rem; font-size: 0.85rem;
+}
+.fb-modal-back {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.fb-modal {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 1rem 1.25rem; min-width: 320px; max-width: 90vw;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.fb-modal h3 { margin: 0 0 0.5rem 0; }
+.fb-modal p { margin: 0 0 0.75rem 0; }
+.fb-modal .row { justify-content: flex-end; margin-top: 0.75rem; }
+.fb-modal-input {
+  width: 100%; padding: 0.4rem 0.5rem; color: var(--text);
+  background: var(--inset); border: 1px solid var(--border); border-radius: 6px;
+}
+.fb-modal button.btn-danger { background: var(--danger); color: #14161a; border: none; }
+.fb-modal button.btn-danger:hover { background: var(--danger); filter: brightness(1.1); }
+

@@ -6,7 +6,12 @@
   <title>{% block title %}JFTools{% endblock %}</title>
   <link rel="icon" href="/resources/icon.ico">
   <link rel="icon" type="image/png" href="/resources/icon.png">
-  <link rel="stylesheet" href="/static/app.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-base.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-components.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-tables.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-dialogs.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-notifications.css?v={{ asset }}">
+  <link rel="stylesheet" href="/static/app-formats.css?v={{ asset }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
   <header class="topbar">
@@ -75,7 +80,14 @@
   <main>
     {% block content %}{% endblock %}
   </main>
-  <script src="/static/app.js?v={{ asset }}"></script>
+  <script src="/static/app-core.js?v={{ asset }}"></script>
+  <script src="/static/app-notifications.js?v={{ asset }}"></script>
+  <script src="/static/app-widgets.js?v={{ asset }}"></script>
+  <script src="/static/app-dialogs.js?v={{ asset }}"></script>
+  <script src="/static/app-rows.js?v={{ asset }}"></script>
+  <script src="/static/app-settings.js?v={{ asset }}"></script>
+  <script src="/static/app-activity.js?v={{ asset }}"></script>
+  <script src="/static/app-popup.js?v={{ asset }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from app import jellyfin_id, remotesync, subtitles
+from app import jellyfin_id, remotesync, scan_store, subtitles
 from app.config import config
 from app.main import app
 from app.web import require_login
@@ -22,7 +22,7 @@ def logged_in():
 
 def _quiet_stores(monkeypatch):
     monkeypatch.setattr(jellyfin_id, "_save_state", lambda: None)
-    monkeypatch.setattr(subtitles, "_save_state", lambda: None)
+    monkeypatch.setattr(scan_store, "_save_state", lambda: None)
 
 
 # ---- applying an export ------------------------------------------------------
@@ -35,7 +35,7 @@ def test_apply_export_replaces_the_local_stores(monkeypatch):
         {"rows": [{"path": "/old"}], "marks": {"a"}, "favorites": {}, "last_sync": None},
     )
     monkeypatch.setattr(
-        subtitles, "_state",
+        scan_store, "_state",
         {"files": {"/old": {"scanned": True}}, "ok": ["/old"],
          "full_scan_at": 1, "change_scan_at": 2},
     )
@@ -59,11 +59,11 @@ def test_apply_export_replaces_the_local_stores(monkeypatch):
     assert jellyfin_id._state["rows"] == [{"path": "/Media/New.mkv", "name": "New"}]
     assert jellyfin_id._state["marks"] == {"/Media/New.mkv"}
     assert jellyfin_id._state["favorites"] == {"u1": [{"id": "i1"}]}
-    assert subtitles._state["files"] == {
+    assert scan_store._state["files"] == {
         "/Media/New.mkv": {"scanned": True, "internal": []}
     }
-    assert subtitles._state["ok"] == ["/Media/New.mkv"]
-    assert subtitles._state["full_scan_at"] == 5
+    assert scan_store._state["ok"] == ["/Media/New.mkv"]
+    assert scan_store._state["full_scan_at"] == 5
 
 
 def test_apply_export_refuses_a_broken_payload(monkeypatch):
@@ -170,7 +170,7 @@ async def test_sync_export_accepts_an_api_key(logged_in, monkeypatch):
          "favorites": {}, "last_sync": None},
     )
     monkeypatch.setattr(
-        subtitles, "_state",
+        scan_store, "_state",
         {"files": {"/x": {"scanned": True}}, "ok": [],
          "full_scan_at": None, "change_scan_at": None},
     )
@@ -233,7 +233,7 @@ async def test_remote_sync_run_endpoint(logged_in, monkeypatch):
     async def fake_import(url, api_key):
         return {"ok": True, "rows": 12, "scanned": 9}
 
-    monkeypatch.setattr("app.main.run_import", fake_import)
+    monkeypatch.setattr("app.settings_routes.run_import", fake_import)
     async with _client() as client:
         resp = await client.post("/api/remotesync/run")
     data = resp.json()
@@ -243,7 +243,7 @@ async def test_remote_sync_run_endpoint(logged_in, monkeypatch):
     async def failing_import(url, api_key):
         return {"ok": False, "error": "boom"}
 
-    monkeypatch.setattr("app.main.run_import", failing_import)
+    monkeypatch.setattr("app.settings_routes.run_import", failing_import)
     async with _client() as client:
         resp = await client.post("/api/remotesync/run")
     assert resp.status_code == 502
