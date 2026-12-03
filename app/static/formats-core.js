@@ -29,6 +29,7 @@
 const FO = {
   rows: [], jellyfin: "", radarr: "", sonarr: "",
   fetched: false, page: 1, sort: { col: "playback", dir: -1 },
+  loadedAt: 0, loading: false,
   filters: {
     lib: [], type: [], container: [], vcodec: [], depth: [], hdr: [],
     acodec: [], channels: [], playback: [], corrupt: [], file: "", jf: "", suggest: "",

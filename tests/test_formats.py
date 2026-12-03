@@ -189,6 +189,7 @@ async def test_items_endpoint_returns_formats_without_scans(monkeypatch):
             response = await client.get("/api/formats/items")
 
         assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
         data = response.json()
         assert data["fetched"] is True
         assert data["last_sync"] == 1234.0

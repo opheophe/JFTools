@@ -301,7 +301,10 @@ async def formats_items(request: Request, user: str = Depends(require_login)):
             "profiles": _profiles(),
             "builtin": sorted(BUILTIN_PROFILES),
             "saved": _saved_names(),
-        }
+        },
+        # The scan verdicts change whenever a remux or scan finishes, and this
+        # payload is large enough that a stale cached copy is easy to miss.
+        headers={"Cache-Control": "no-store"},
     )
 
 

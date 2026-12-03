@@ -445,6 +445,7 @@ function foUpdateProbeButton() {
 
 async function foLoad() {
   const errEl = document.getElementById("fo-error");
+  FO.loading = true;
   try {
     const data = await getJSON("/api/formats/items");
     FO.rows = data.rows || [];
@@ -470,10 +471,25 @@ async function foLoad() {
     renderFoTable();
     foUpdateProbeButton();
     errEl.hidden = true;
+    FO.loadedAt = Date.now();
   } catch (err) {
     errEl.textContent = String(err);
     errEl.hidden = false;
+  } finally {
+    FO.loading = false;
   }
+}
+
+// The list is a snapshot fetched when the page opens. A remux or media scan can
+// finish in another tab while this one stays open, so refetch when the tab is
+// shown again. The throttle keeps ordinary window switching from reloading the
+// whole list over and over.
+const FO_REFRESH_MS = 30000;
+
+function foRefreshIfStale() {
+  if (document.visibilityState !== "visible" || FO.loading) return;
+  if (!FO.loadedAt || Date.now() - FO.loadedAt < FO_REFRESH_MS) return;
+  foLoad();
 }
 
 async function foFetch() {
@@ -625,4 +641,6 @@ document.addEventListener("DOMContentLoaded", () => {
       renderFoTable();
     });
   foLoad();
+  document.addEventListener("visibilitychange", foRefreshIfStale);
+  window.addEventListener("focus", foRefreshIfStale);
 });
