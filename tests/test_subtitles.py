@@ -781,6 +781,43 @@ def test_probe_one_success_marks_scanned(monkeypatch, tmp_path):
     assert entry["flags"]["nosubs"] is True
 
 
+def test_probe_one_records_a_bad_seek_index(monkeypatch, tmp_path):
+    import app.scan as sub
+
+    f = tmp_path / "movie.mkv"
+    f.write_bytes(b"")
+    monkeypatch.setattr(sub, "_probe_streams", lambda ff, local: ([], [], 0.0, None))
+    monkeypatch.setattr(sub, "_external_subtitles", lambda local: [])
+    monkeypatch.setattr(sub, "check_seek_index", lambda local: "nested")
+
+    key, entry = sub._probe_one("ffprobe", str(f), str(f), f.stat())
+
+    assert entry["seek"] == "nested"
+
+
+def test_check_missing_indexes_backfills_only_unchecked_matroska(monkeypatch):
+    import app.scan as sub
+
+    files = {
+        "checked.mkv": {"scanned": True, "seek": ""},
+        "nested.mkv": {"scanned": True},
+        "movie.mp4": {"scanned": True},
+        "unscanned.mkv": {"scanned": False},
+        "folder.mkv": {"scanned": True, "folder": True},
+    }
+    monkeypatch.setattr(sub, "resolve_path", lambda key, maps: key)
+    monkeypatch.setattr(
+        sub, "check_seek_index",
+        lambda local: "nested" if local == "nested.mkv" else "",
+    )
+
+    checked, flagged = sub._check_missing_indexes(files)
+
+    assert (checked, flagged) == (1, 1)
+    assert files["nested.mkv"]["seek"] == "nested"
+    assert "seek" not in files["movie.mp4"]
+
+
 # ---- ffprobe resolution -----------------------------------------------------
 
 

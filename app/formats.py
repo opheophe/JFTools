@@ -236,11 +236,14 @@ def _scan_summary(entry: dict | None) -> dict | None:
     those for every row would grow this payload toward Search's. The keys follow
     the terse style of ``fmt``::
 
-        {"e": "ffprobe exit 1: …", "s": true, "d": 814.13, "z": 200076055}
+        {"e": "ffprobe exit 1: …", "s": true, "d": 814.13, "z": 200076055,
+         "i": "nested"}
 
     ``e`` is the probe error (empty when there was none), ``s`` whether the
     file was scanned, ``d`` the duration in seconds and ``z`` the size in bytes.
-    ``None`` means the media scan has not touched this path yet.
+    ``i`` is the seek-index verdict for a Matroska file, present only when the
+    check found a problem (``"nested"`` or ``"missing"``). ``None`` means the
+    media scan has not touched this path yet.
     """
     if not isinstance(entry, dict):
         return None
@@ -248,12 +251,16 @@ def _scan_summary(entry: dict | None) -> dict | None:
         duration = round(float(entry.get("duration") or 0), 2)
     except (TypeError, ValueError):
         duration = 0.0
-    return {
+    summary = {
         "e": str(entry.get("error") or ""),
         "s": bool(entry.get("scanned")),
         "d": duration,
         "z": entry.get("size"),
     }
+    seek = str(entry.get("seek") or "")
+    if seek:
+        summary["i"] = seek
+    return summary
 
 
 @router.get("/api/formats/items")

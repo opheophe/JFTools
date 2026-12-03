@@ -28,6 +28,7 @@ from .scan_store import (
 )
 from .config import config
 from .logs import log
+from .mkv_index import check_seek_index, is_matroska
 from .media_probe import (
     _audio_line,
     _display_lines,
@@ -189,7 +190,39 @@ def _probe_one(ffprobe: str, key: str, local: str, st) -> tuple[str, dict]:
         {k: v for k, v in t.items() if k != "disposition"} for t in audio
     ]
     entry["scanned"] = True
+    # Some players cannot find a Matroska index that is only named by a second
+    # SeekHead. The check reads a few KB, so it rides along with the probe.
+    seek = check_seek_index(local)
+    if seek is not None:
+        entry["seek"] = seek
     return key, entry
+
+
+def _check_missing_indexes(files: dict) -> tuple[int, int]:
+    """Backfill the seek-index check for already-scanned Matroska files.
+
+    Older scan entries predate the check, and a normal scan only probes files it
+    has not scanned. Reading the first SeekHead is cheap compared with ffprobe,
+    so a normal scan can fill this in without a full re-probe. Entries the check
+    cannot judge (an unreachable share, an unusual file) are left for later.
+    """
+    maps = config.settings.path_maps
+    checked = flagged = 0
+    for key, entry in files.items():
+        if not isinstance(entry, dict) or not entry.get("scanned") or entry.get("folder"):
+            continue
+        if "seek" in entry or not is_matroska(key):
+            continue
+        local = resolve_path(key, maps)
+        if not local:
+            continue
+        result = check_seek_index(local)
+        if result is not None:
+            entry["seek"] = result
+            if result:
+                flagged += 1
+        checked += 1
+    return checked, flagged
 
 
 async def run_scan(mode: str) -> None:
@@ -330,6 +363,22 @@ async def run_scan(mode: str) -> None:
                 # their own within their timeout.
                 pool.shutdown(wait=False, cancel_futures=True)
 
+        # Older entries have no seek-index verdict; fill them in without
+        # re-probing the whole library. A one-time cost, skipped afterwards.
+        _fetch["phase"] = "indexes"
+        try:
+            checked, flagged = await asyncio.to_thread(_check_missing_indexes, files)
+        except Exception as exc:  # noqa: BLE001
+            checked = flagged = 0
+            log("Search", "WARN", f"{label}: seek-index check failed: {exc}")
+        finally:
+            _fetch["phase"] = None
+        if checked:
+            log(
+                "Search", "INFO",
+                f"{label}: checked {checked} seek index(es), {flagged} unseekable",
+            )
+
         if mode == "full":
             _state["full_scan_at"] = time.time()
         else:
@@ -340,6 +389,7 @@ async def run_scan(mode: str) -> None:
             f"{len(to_scan)} probed, {len(rows) - len(to_scan)} skipped"
             + (f", {changed} subtitle change(s)" if changed else "")
             + (f", {folders} series folder(s)" if folders else "")
+            + (f", {flagged} unseekable index(es)" if flagged else "")
             + (f", {failed} could not be probed (see warnings)" if failed else "")
         )
         log("Search", "INFO", f"{label} complete: {summary}")

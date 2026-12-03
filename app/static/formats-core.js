@@ -16,11 +16,12 @@
 // "No stream info", not "No video": the file may be perfectly playable, so the
 // tab offers a Probe action that reads the file with ffprobe instead.
 //
-// The Corrupt filter is about files that cannot be read at all. It reads only
-// the Search media scan, which actually opens each file: a probe error, a
-// zero-byte file, or a header with no runtime. Jellyfin's own missing or empty
-// stream list is an information gap (an unprobed extra plays fine), so it stays
-// in the Playback column and the Probe action instead.
+// The Corrupt filter is about files that cannot be read properly. It reads
+// only the Search media scan, which actually opens each file: a probe error, a
+// zero-byte file, a header with no runtime, or a Matroska seek index that
+// strict players (Jellyfin Android TV, many smart TVs) cannot find. Jellyfin's
+// own missing or empty stream list is an information gap (an unprobed extra
+// plays fine), so it stays in the Playback column and the Probe action instead.
 //
 // Suggested searches are chips with live counts, so finding "the other Box
 // Rooms" is one click rather than a filter-building exercise.
@@ -78,12 +79,17 @@ const FO_CORRUPT_OPTIONS = [
   { value: "Unreadable", label: "Unreadable" },
   { value: "Missing file", label: "Missing file" },
   { value: "Empty file", label: "Empty file" },
+  { section: "Seek index" },
+  { value: "Unseekable index", label: "Unseekable index" },
+  { value: "No seek index", label: "No seek index" },
   { section: "Unconfirmed" },
   { value: "No duration", label: "No duration" },
   { value: "Not checked", label: "Not checked yet" },
 ];
 
-const FO_CORRUPT_ANY = new Set(["Unreadable", "Missing file", "Empty file"]);
+const FO_CORRUPT_ANY = new Set([
+  "Unreadable", "Missing file", "Empty file", "Unseekable index", "No seek index",
+]);
 
 // Filter-only leads: the scan opened the file, so it is probably playable, but
 // the header has no runtime or the scan never looked at it. Worth finding,
@@ -95,6 +101,12 @@ const FO_CORRUPT_TITLE = {
   "Missing file": "The file is not reachable on this machine.",
   "Empty file": "The file is 0 bytes.",
   "No duration": "The file opens but reports no runtime.",
+  "Unseekable index": "The first Matroska SeekHead points only at a second " +
+    "SeekHead, so players such as Jellyfin Android TV find no Cues and cannot " +
+    "seek. Remux the file (ffmpeg -c copy) to rewrite the header.",
+  "No seek index": "The first Matroska SeekHead does not name the Cues " +
+    "(seek index), so some players cannot seek. Remux the file (ffmpeg -c copy) " +
+    "to rewrite the header.",
 };
 
 // ---- format helpers --------------------------------------------------------
@@ -142,6 +154,8 @@ function foCorruptReasons(r) {
   if (scan.s && !err && !(Number(scan.d) > 0) && !out.includes("Empty file")) {
     out.push("No duration");
   }
+  if (scan.i === "nested") out.push("Unseekable index");
+  else if (scan.i === "missing") out.push("No seek index");
   return out;
 }
 

@@ -228,6 +228,7 @@ async def test_items_endpoint_sends_only_the_scan_summary(monkeypatch):
                 # Formats payload must not inherit them.
                 "internal": [{"lang": "eng"}],
                 "audio": [{"c": "aac"}],
+                "seek": "nested",
             },
         })
 
@@ -240,6 +241,7 @@ async def test_items_endpoint_sends_only_the_scan_summary(monkeypatch):
             "s": False,
             "d": 0.0,
             "z": 0,
+            "i": "nested",
         }
         assert "nosrc" not in row
     finally:
@@ -252,6 +254,14 @@ def test_scan_summary_tolerates_missing_and_odd_values():
     assert formats._scan_summary({"duration": "abc"}) == {
         "e": "", "s": False, "d": 0.0, "z": None,
     }
+
+
+def test_scan_summary_reports_a_bad_seek_index_only_when_present():
+    assert formats._scan_summary({"scanned": True, "seek": "nested"})["i"] == "nested"
+    assert formats._scan_summary({"scanned": True, "seek": "missing"})["i"] == "missing"
+    # "" means the check ran and found nothing; absent means it has not run.
+    assert "i" not in formats._scan_summary({"scanned": True, "seek": ""})
+    assert "i" not in formats._scan_summary({"scanned": True})
 
 
 # ---- probing ---------------------------------------------------------------

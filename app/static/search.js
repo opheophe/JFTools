@@ -642,6 +642,11 @@ async function seScan() {
           statusEl.textContent = "Checking subtitle files…";
           return;
         }
+        if (s.phase === "indexes") {
+          fill.style.width = "100%";
+          statusEl.textContent = "Checking seek indexes…";
+          return;
+        }
         const pct = s.total ? Math.round(100 * s.scanned / s.total) : 0;
         fill.style.width = pct + "%";
         statusEl.textContent = "Media scan… " + s.scanned + "/" + (s.total || "?") + " (" + pct + "%)";
