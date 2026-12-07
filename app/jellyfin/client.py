@@ -371,6 +371,23 @@ class JellyfinClient:
         updates = [{"Path": loc, "UpdateType": "Modified"} for loc in locations]
         await self._post("/Library/Media/Updated", json={"Updates": updates})
 
+    async def refresh_item(self, item_id: str) -> None:
+        """Ask Jellyfin to re-probe one item's file and sidecar subtitles.
+
+        ``Default`` runs the providers that notice a changed file or a new
+        external subtitle without replacing existing metadata (``FullRefresh``
+        would also discard user edits).
+        """
+        await self._post(
+            f"/Items/{item_id}/Refresh",
+            params={
+                "metadataRefreshMode": "Default",
+                "imageRefreshMode": "None",
+                "replaceAllMetadata": "false",
+                "replaceAllImages": "false",
+            },
+        )
+
     async def get_scheduled_tasks(self) -> list:
         return await self._get("/ScheduledTasks")
 

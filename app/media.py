@@ -145,6 +145,35 @@ def _item_details(it: dict) -> dict:
     }
 
 
+async def sync_path(path: str, item_id: str = "") -> str | None:
+    """Tell Jellyfin a library file changed and re-probe its item.
+
+    The path update makes Jellyfin notice added or removed sidecar subtitles;
+    the item refresh re-reads the media streams without waiting for a library
+    scan. Both calls are queued by Jellyfin, so this returns once they are
+    accepted. Returns an error summary, or ``None`` when both succeeded.
+    """
+    from .jellyfin.client import JellyfinError, get_client
+    from .jellyfin_id import item_id_for_path
+
+    client = get_client()
+    errors: list[str] = []
+    try:
+        await client.scan_paths([path])
+    except JellyfinError as exc:
+        errors.append(str(exc))
+
+    if not item_id:
+        item_id = item_id_for_path(path)
+    refresh = getattr(client, "refresh_item", None)
+    if item_id and refresh is not None:
+        try:
+            await refresh(item_id)
+        except JellyfinError as exc:
+            errors.append(str(exc))
+    return " ".join(errors) or None
+
+
 # ---- routes -----------------------------------------------------------------
 
 
@@ -212,3 +241,31 @@ async def api_media_rescan(path: str = Form(""), user: str = Depends(require_log
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     log("Jellyfin", "INFO", f"Rescan started: {path}")
     return JSONResponse({"ok": True, "message": "Rescan started."})
+
+
+@router.post("/api/media/sync")
+async def api_media_sync(
+    path: str = Form(""),
+    item_id: str = Form(""),
+    user: str = Depends(require_login),
+):
+    """Ask Jellyfin to re-probe one item (e.g. after adding subtitles)."""
+    path = path.strip()
+    item_id = item_id.strip()
+    if not item_id and path:
+        from .jellyfin_id import item_id_for_path
+
+        item_id = item_id_for_path(path)
+    if not item_id:
+        return JSONResponse(
+            {"ok": False, "error": "No Jellyfin item for this file."},
+            status_code=404,
+        )
+    if not _USER_ID_RE.fullmatch(item_id):
+        return JSONResponse({"ok": False, "error": "Not found."}, status_code=404)
+    try:
+        await get_client().refresh_item(item_id)
+    except JellyfinError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+    log("Jellyfin", "INFO", f"Item refresh started: {path or item_id}")
+    return JSONResponse({"ok": True, "message": "Jellyfin sync started."})

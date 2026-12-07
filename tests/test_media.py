@@ -1,3 +1,4 @@
+import app.media as media
 from app.media import _image_ref, _image_refs, _item_details, _item_label
 
 
@@ -102,3 +103,55 @@ def test_item_details_episode_numbering():
     assert (d["series"], d["season"], d["episode"]) == ("Show", 1, 3)
     assert d["overview"] == ""
     assert d["runtime_s"] == 0
+
+
+class _FakeJellyfin:
+    def __init__(self):
+        self.scans = []
+        self.refreshed = []
+
+    async def scan_paths(self, paths):
+        self.scans.append(paths)
+
+    async def refresh_item(self, item_id):
+        self.refreshed.append(item_id)
+
+
+async def test_sync_path_scans_and_refreshes_the_cached_item(monkeypatch):
+    from app.jellyfin_id import _state
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+    monkeypatch.setitem(_state, "rows", [{"path": "/Media/Movie.mkv", "id": "i1"}])
+
+    error = await media.sync_path("/Media/Movie.mkv")
+
+    assert error is None
+    assert fake.scans == [["/Media/Movie.mkv"]]
+    assert fake.refreshed == ["i1"]
+
+
+async def test_sync_path_accepts_an_explicit_item_id(monkeypatch):
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    error = await media.sync_path("/Media/Movie.mkv", "i2")
+
+    assert error is None
+    assert fake.refreshed == ["i2"]
+
+
+async def test_sync_path_reports_either_failure(monkeypatch):
+    class Offline(_FakeJellyfin):
+        async def scan_paths(self, paths):
+            raise media.JellyfinError("scan offline")
+
+        async def refresh_item(self, item_id):
+            raise media.JellyfinError("refresh offline")
+
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: Offline())
+
+    error = await media.sync_path("/Media/Movie.mkv", "i1")
+
+    assert "scan offline" in error
+    assert "refresh offline" in error

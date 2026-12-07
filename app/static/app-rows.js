@@ -35,12 +35,18 @@ function rowActions(r, cfg) {
       "Jellyfin library", (node) => resyncOne(node, r.path, resyncLibrary, "Resyncing…")
     ));
     syncItems.push(hoverMenuAction(
+      "Trigger Jellyfin sync", (node) => resyncOne(
+        node, r.path, (path) => resyncJellyfin(path, r.id), "Syncing…"
+      )
+    ));
+    syncItems.push(hoverMenuAction(
       "Subtitles & audio", (node) => resyncOne(node, r.path, resyncTracks, "Resyncing…")
     ));
   }
-  // Hover lists the two targets; clicking the pill runs both.
+  // Hover lists the targets; clicking the pill runs them all.
   td.appendChild(hoverMenuButton(
-    "Sync", syncItems, "sync", r.path ? (node) => resyncBoth(node, r.path) : null
+    "Sync", syncItems, "sync",
+    r.path ? (node) => resyncBoth(node, r.path, r.id) : null
   ));
 
   // A series row's path is a folder: there is no file to play or probe.

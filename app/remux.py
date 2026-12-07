@@ -348,7 +348,8 @@ async def internal_remux(
     path = (path or "").strip()
     if not path:
         return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
-    if _library_row(path) is None:
+    row = _library_row(path)
+    if row is None:
         return JSONResponse(
             {"ok": False, "error": "Not in the library list."}, status_code=404
         )
@@ -428,14 +429,11 @@ async def internal_remux(
             except Exception:  # noqa: BLE001 — the media file is already safe
                 pass
 
-        jellyfin = None
-        try:
-            from .jellyfin.client import JellyfinError, get_client
+        from .media import sync_path
 
-            await get_client().scan_paths([new_path])
-        except JellyfinError as exc:
-            jellyfin = str(exc)
-            log("Search", "WARN", f"Jellyfin rescan after remux failed: {exc}")
+        jellyfin = await sync_path(new_path, row.get("id") or "")
+        if jellyfin:
+            log("Search", "WARN", f"Jellyfin sync after remux failed: {jellyfin}")
 
         name = os.path.basename(final)
         message = f"Remuxed {name}." if not renamed else f"Remuxed and saved as {name}."

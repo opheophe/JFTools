@@ -188,7 +188,8 @@ async def internal_execute(
     if error:
         return JSONResponse({"ok": False, "error": error}, status_code=400)
 
-    if _library_row(path) is None:
+    row = _library_row(path)
+    if row is None:
         return JSONResponse(
             {"ok": False, "error": "Not in the library list."}, status_code=404
         )
@@ -379,14 +380,11 @@ async def internal_execute(
         _state["files"][path] = entry
         _save_state()
 
-        jellyfin = None
-        try:
-            from .jellyfin.client import JellyfinError, get_client
+        from .media import sync_path
 
-            await get_client().scan_paths([path])
-        except JellyfinError as exc:
-            jellyfin = str(exc)
-            log("Search", "WARN", f"Jellyfin rescan after track edit failed: {exc}")
+        jellyfin = await sync_path(path, row.get("id") or "")
+        if jellyfin:
+            log("Search", "WARN", f"Jellyfin sync after track edit failed: {jellyfin}")
 
         bits = []
         if deleted_set:
@@ -470,7 +468,8 @@ async def audio_delete(
             {"ok": False, "error": "The audio track index must be a number."},
             status_code=400,
         )
-    if _library_row(path) is None:
+    row = _library_row(path)
+    if row is None:
         return JSONResponse(
             {"ok": False, "error": "Not in the library list."}, status_code=404
         )
@@ -571,14 +570,11 @@ async def audio_delete(
         _save_state()
 
         # Tell Jellyfin the file changed so the removed track disappears.
-        jellyfin = None
-        try:
-            from .jellyfin.client import JellyfinError, get_client
+        from .media import sync_path
 
-            await get_client().scan_paths([path])
-        except JellyfinError as exc:
-            jellyfin = str(exc)
-            log("Search", "WARN", f"Jellyfin rescan after audio delete failed: {exc}")
+        jellyfin = await sync_path(path, row.get("id") or "")
+        if jellyfin:
+            log("Search", "WARN", f"Jellyfin sync after audio delete failed: {jellyfin}")
 
         label = track.get("name") or "audio track"
         log("Search", "INFO", f"Deleted {label} from {os.path.basename(local)}")

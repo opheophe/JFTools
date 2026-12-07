@@ -107,6 +107,24 @@ async def test_scan_paths_sends_updates():
     }
 
 
+async def test_refresh_item_posts_item_refresh():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(204)
+
+    client = JellyfinClient("http://x:8096", "key", transport=httpx.MockTransport(handler))
+    await client.refresh_item("i1")
+
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/Items/i1/Refresh"
+    assert seen["params"]["metadataRefreshMode"] == "Default"
+    assert seen["params"]["imageRefreshMode"] == "None"
+
+
 async def test_get_scheduled_tasks():
     def handler(request):
         return httpx.Response(200, json=[{"Name": "Scan Media Library", "State": "Idle"}])

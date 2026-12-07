@@ -274,6 +274,20 @@ async function resyncLibrary(path) {
   }
 }
 
+// Ask Jellyfin itself to re-probe the item (metadata and media streams).
+async function resyncJellyfin(path, itemId) {
+  try {
+    const body = "path=" + encodeURIComponent(path) +
+      (itemId ? "&item_id=" + encodeURIComponent(itemId) : "");
+    const data = await postJSON("/api/media/sync", body);
+    return data.ok
+      ? { ok: true, text: "Jellyfin sync started" }
+      : { ok: false, text: data.error || "Jellyfin sync failed" };
+  } catch (err) {
+    return { ok: false, text: "Jellyfin sync failed" };
+  }
+}
+
 // A media rescan updates the server-side store, so mirror the fresh entry into
 // the page's data: the Subtitles and Audio columns then show it straight away
 // instead of waiting for a reload (SE comes from search.js and is absent on the
@@ -318,16 +332,21 @@ async function resyncOne(node, path, run, busyText) {
   }, 2500);
 }
 
-// The Sync pill: both targets, each marked so a failure is visible.
-async function resyncBoth(node, path) {
+// The Sync pill: every target, each marked so a failure is visible.
+async function resyncBoth(node, path, itemId) {
   if (!path || node.dataset.busy) return;
   node.dataset.busy = "1";
   const prev = node.textContent;
   node.textContent = "Syncing…";
-  const [lib, tracks] = await Promise.all([resyncLibrary(path), resyncTracks(path)]);
+  const [lib, jellyfin, tracks] = await Promise.all([
+    resyncLibrary(path), resyncJellyfin(path, itemId), resyncTracks(path),
+  ]);
   const mark = (r) => (r.ok ? "✓" : "✗");
-  node.textContent = mark(lib) + " Library · " + mark(tracks) + " Tracks";
-  node.title = "Jellyfin library: " + lib.text + " · Subtitles & audio: " + tracks.text;
+  node.textContent = mark(lib) + " Library · " + mark(jellyfin) + " Jellyfin · " +
+    mark(tracks) + " Tracks";
+  node.title = "Jellyfin library: " + lib.text +
+    " · Jellyfin sync: " + jellyfin.text +
+    " · Subtitles & audio: " + tracks.text;
   setTimeout(() => {
     node.textContent = prev;
     node.title = "";

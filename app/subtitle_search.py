@@ -377,15 +377,13 @@ async def subtitles_download(
     # Until then the Search tab shows "Not scanned".
     _mark_unscanned(path)
 
-    # Tell Jellyfin a subtitle appeared so it can pick it up right away.
-    jellyfin = None
-    try:
-        from .jellyfin.client import JellyfinError, get_client
+    # Tell Jellyfin a subtitle appeared and ask it to re-probe the item so the
+    # new track shows up right away.
+    from .media import sync_path
 
-        await get_client().scan_paths([path])
-    except JellyfinError as exc:
-        jellyfin = str(exc)
-        log("Search", "WARN", f"Jellyfin rescan after download failed: {exc}")
+    jellyfin = await sync_path(path, row.get("id") or "")
+    if jellyfin:
+        log("Search", "WARN", f"Jellyfin sync after download failed: {jellyfin}")
 
     detail = f"{Path(path).name} — Saved {os.path.basename(target)}."
     if jellyfin:

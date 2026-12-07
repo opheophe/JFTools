@@ -138,7 +138,8 @@ async def subtitles_delete(
     file = (file or "").strip()
     if not path or not file:
         return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
-    if _library_row(path) is None:
+    row = _library_row(path)
+    if row is None:
         return JSONResponse(
             {"ok": False, "error": "Not in the library list."}, status_code=404
         )
@@ -178,14 +179,11 @@ async def subtitles_delete(
     _mark_unscanned(path)
 
     # Tell Jellyfin the file changed so the subtitle disappears from its view.
-    jellyfin = None
-    try:
-        from .jellyfin.client import JellyfinError, get_client
+    from .media import sync_path
 
-        await get_client().scan_paths([path])
-    except JellyfinError as exc:
-        jellyfin = str(exc)
-        log("Search", "WARN", f"Jellyfin rescan after delete failed: {exc}")
+    jellyfin = await sync_path(path, row.get("id") or "")
+    if jellyfin:
+        log("Search", "WARN", f"Jellyfin sync after delete failed: {jellyfin}")
 
     log("Search", "INFO", f"Deleted subtitle: {os.path.basename(result['src'])}")
     detail = f"{Path(path).name} — Deleted {file}."
@@ -236,7 +234,8 @@ async def subtitles_rename(
     language = (language or "").strip()
     if not path or not file:
         return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
-    if _library_row(path) is None:
+    row = _library_row(path)
+    if row is None:
         return JSONResponse(
             {"ok": False, "error": "Not in the library list."}, status_code=404
         )
@@ -295,14 +294,11 @@ async def subtitles_rename(
     _mark_unscanned(path)
 
     # Tell Jellyfin the file changed so the new name shows up right away.
-    jellyfin = None
-    try:
-        from .jellyfin.client import JellyfinError, get_client
+    from .media import sync_path
 
-        await get_client().scan_paths([path])
-    except JellyfinError as exc:
-        jellyfin = str(exc)
-        log("Search", "WARN", f"Jellyfin rescan after rename failed: {exc}")
+    jellyfin = await sync_path(path, row.get("id") or "")
+    if jellyfin:
+        log("Search", "WARN", f"Jellyfin sync after rename failed: {jellyfin}")
 
     log("Search", "INFO", f"Renamed subtitle: {file} -> {target_name}")
     detail = f"{Path(path).name} — Renamed {file} to {target_name}."

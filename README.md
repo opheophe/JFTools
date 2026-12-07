@@ -335,8 +335,9 @@ use a row's **Sync → Subtitles & audio** for that.
 
 You can also re-probe a single file from a row's **Sync** menu: **Subtitles &
 audio** re-runs ffprobe for both columns (ignoring the `scanned` flag — handy
-after dropping a new `.srt` next to a movie), while **Jellyfin library** asks
-Jellyfin to rescan the path. Clicking the **Sync** pill itself runs both.
+after dropping a new `.srt` next to a movie), **Jellyfin library** asks Jellyfin
+to rescan the path, and **Trigger Jellyfin sync** asks Jellyfin to re-probe the
+item itself. Clicking the **Sync** pill runs all three.
 
 **Requirements:**
 
@@ -414,8 +415,8 @@ into a temporary file in the same folder, which replaces the original only if
 ffmpeg succeeds; marked external files are then deleted from disk. A new
 default replaces the old one; if the default track is deleted without a
 replacement, the first remaining track of that type is promoted. The dialog
-refuses to delete every audio track, and asks Jellyfin to rescan the file
-afterwards.
+refuses to delete every audio track, and asks Jellyfin to rescan and re-probe
+the file afterwards.
 
 The dialog needs **File management** enabled in the settings, and free space
 equal to the file size when a rewrite is needed. The dialog also flags
@@ -429,7 +430,7 @@ the same folder, probed and compared with the original (stream count/types and
 duration) before anything is swapped, so a failed, short or stream-dropping
 copy leaves the original untouched — a failed swap restores it. It needs free
 space equal to the file size and the same **File management** setting, and
-asks Jellyfin to rescan the result.
+asks Jellyfin to rescan and re-probe the result.
 
 ## Subtitles
 

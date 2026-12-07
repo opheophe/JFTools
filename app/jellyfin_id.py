@@ -120,6 +120,14 @@ def rename_cached_path(old_path: str, new_path: str) -> bool:
     return changed
 
 
+def item_id_for_path(path: str) -> str:
+    """The cached Jellyfin item id for a library path, or ``""`` when unknown."""
+    for row in _state["rows"]:
+        if row.get("path") == path:
+            return str(row.get("id") or "")
+    return ""
+
+
 def migrate_cached_series() -> int:
     """Persist the removal of Series rows left by older versions.
 
