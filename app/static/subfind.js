@@ -169,8 +169,8 @@ function subfindError(msg, opts) {
       el("a", { href: "/settings", class: "pop-link", text: "Open the Settings page" }),
     ]));
   }
-  const listEl = document.getElementById("subfind-list");
-  if (listEl) listEl.innerHTML = "";
+  // Keep whatever results are already on screen: a failed search or download
+  // must not empty the list the user is working from.
 }
 
 // A short success.wav once a sync or delete has finished. The element is

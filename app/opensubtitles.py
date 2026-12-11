@@ -103,10 +103,15 @@ def _flatten_candidates(payload: dict) -> list[dict]:
         for f in a.get("files") or []:
             if not isinstance(f, dict):
                 continue
+            file_id = f.get("file_id")
+            # A result without a file id cannot be downloaded; do not offer a
+            # button that would fail when clicked.
+            if file_id in (None, ""):
+                continue
             out.append(
                 {
                     "subtitle_id": str(a.get("subtitle_id") or ""),
-                    "file_id": f.get("file_id"),
+                    "file_id": file_id,
                     "file_name": f.get("file_name") or "",
                     "language": (a.get("language") or "").lower(),
                     "download_count": a.get("download_count") or 0,
@@ -160,6 +165,9 @@ class OpenSubtitlesClient:
         self._http = http
         self._token = ""
         self._user: dict = {}
+        # A filename parses the same way every time; remember successful
+        # lookups so a repeated search does not make another API call.
+        self._guessit_cache: dict[str, dict] = {}
 
     # ---- plumbing ------------------------------------------------------------
 
@@ -354,6 +362,42 @@ class OpenSubtitlesClient:
                 continue
             self._raise_for_status(resp, "search")
 
+    async def guessit(self, filename: str) -> dict:
+        """Parse a release name into title/year/season/episode via the API.
+
+        This is the same GuessIt endpoint VLSub uses. A name search has to send
+        the clean title and year ("Chemical Wedding", 2008) — sending the whole
+        release name ("Chemical.Wedding.2008.1080p.BluRay.x264-YTS") makes the
+        API match on the tags too and returns unrelated subtitles.
+
+        Returns ``{}`` when the lookup fails; the caller falls back to parsing
+        the name locally so a search still works without this extra call.
+        """
+        filename = (filename or "").strip()
+        if not filename:
+            return {}
+        cached = self._guessit_cache.get(filename)
+        if cached is not None:
+            return cached
+        try:
+            resp = await self._request(
+                "GET", "/utilities/guessit", params={"filename": filename}
+            )
+        except OpenSubtitlesError:
+            return {}
+        if resp.status_code != 200:
+            return {}
+        try:
+            data = resp.json()
+        except (ValueError, TypeError):
+            return {}
+        parsed = data if isinstance(data, dict) else {}
+        if parsed:
+            if len(self._guessit_cache) >= 512:
+                self._guessit_cache.clear()
+            self._guessit_cache[filename] = parsed
+        return parsed
+
     async def download(self, file_id, sub_format: str = "srt") -> dict:
         """Request a subtitle file; returns
         ``{"content": bytes, "file_name": str, "remaining": int|None}``."""
@@ -513,6 +557,10 @@ class OpenSubtitlesPool:
     async def search(self, **params) -> dict:
         await self.prepare()
         return await self._search_client().search(**params)
+
+    async def guessit(self, filename: str) -> dict:
+        await self.prepare()
+        return await self._search_client().guessit(filename)
 
     async def download(self, file_id, sub_format: str = "srt") -> dict:
         """Download with the first account that still has quota for today."""

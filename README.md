@@ -439,8 +439,12 @@ asks Jellyfin to rescan and re-probe the result.
 Missing subtitles can be fetched straight from the table: the **Subfind**
 action on a row (Movie Match, Search and Libraries tabs). It identifies the
 video the same way VLSub does — by its OpenSubtitles "moviehash" (first + last
-64 KiB) — and falls back to a name search when the hash finds nothing. Pick a
-candidate and JFTools saves `<video-name>.<language>.srt` next to the video.
+64 KiB) and file size — and falls back to a name search when the hash finds
+nothing. The name search sends the clean title and year that OpenSubtitles'
+GuessIt endpoint derives from the release filename (`Chemical Wedding`, 2008,
+without the `1080p`/`BluRay`/group tags); a local parser does the same if that
+lookup is unavailable. Pick a candidate and JFTools saves
+`<video-name>.<language>.srt` next to the video.
 
 The dialog is split in two: the OpenSubtitles search on the left, a live
 player on the right. A downloaded subtitle starts playing immediately, later
@@ -452,11 +456,15 @@ subtitle to `<video>.<language>.srt`, the same shape the downloader writes.
 
 The dialog's **Search Hash**, **Search Filename** and **Search Jellyfin name**
 buttons re-run the search one way instead of the default, for when the automatic
-one comes up short: the hash alone (an exact match for that release), the release
-name on disk (`Onslaught 2026 1080p WEB H264-YTS`), or the Jellyfin item's name
-with its year. The line above the results says which search is on screen. The
-**Language** picker above the results filters them in place and remembers the
-language you chose — a new search, or another title, keeps it selected.
+one comes up short: the hash plus file size (an exact match for that release),
+the title and year parsed from the release name on disk (`Onslaught`, 2026), or
+the Jellyfin item's name with its year. Name results from the API are fuzzy, so
+JFTools keeps only candidates whose title/year (or release name) matches the
+search, while always keeping exact hash matches; if nothing matches it shows the
+original list rather than an empty dialog. The line above the results says which
+search is on screen. The **Language** picker above the results filters them in
+place and remembers the language you chose — a new search, or another title,
+keeps it selected.
 
 **Sync** re-aligns the playing subtitle to the video with
 [ffsubsync](https://github.com/smacke/ffsubsync) — the original is only replaced
@@ -473,7 +481,10 @@ unchanged.
 
 A download, rename or delete marks the item as **Not scanned** until that
 close-time rescan (or the **Media scan** button / scheduled scan) re-probes it.
-A manual "Subtitle Ok" mark is cleared when the subtitle files change.
+A manual "Subtitle Ok" mark is cleared when the subtitle files change. A failed
+search or download leaves the current result list on screen. Downloads stop with
+a clear timeout after 55 seconds, and the Jellyfin scan/refresh after a download
+runs in the background so it cannot delay the saved-subtitle response.
 
 **Requirements:**
 

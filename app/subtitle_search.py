@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Header
 from fastapi.responses import JSONResponse
 
 from . import notifications
@@ -24,6 +25,11 @@ from .subtitles import _library_row, _media_search_url, _write_gate
 from .web import require_login
 
 router = APIRouter()
+
+# A download is a POST /download followed by a file fetch; both are covered by
+# this deadline so a stalled service cannot leave the dialog spinning.
+_DOWNLOAD_TIMEOUT_SECONDS = 55
+
 
 def _season_episode(path: str) -> tuple[int | None, int | None]:
     """Season/episode numbers parsed from a file path (``SxxExx``/``1x02``)."""
@@ -76,11 +82,196 @@ def _filename_query(path: str) -> str:
     """The release name of a file, without its extension.
 
     Dots and underscores separate words in release names, so they read as spaces
-    here; the release tags are left on, that is what makes this search different
-    from the name search.
+    here. This is the last-resort query when neither GuessIt nor the local
+    parser could find a clean title.
     """
     stem = Path(path).stem
     return " ".join(stem.replace("_", " ").replace(".", " ").split())
+
+
+# Release tags that separate the title from the encoding details in a scene
+# name; the name search stops at the first one it meets.
+_RELEASE_TAGS = {
+    "2160p", "1080p", "1080i", "720p", "576p", "480p", "4k", "uhd",
+    "bluray", "blu-ray", "bdrip", "brrip", "webrip", "web-dl", "webdl", "web",
+    "hdtv", "dvdrip", "dvd", "hdrip", "cam", "telesync", "xvid", "divx",
+    "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "ac3", "dts", "ddp",
+    "remux", "proper", "repack", "extended", "unrated", "directors", "cut",
+    "multi", "dubbed", "subbed", "subs", "yts", "yify", "rarbg",
+}
+
+_MEDIA_EXTENSIONS = {
+    ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".webm",
+    ".srt", ".sub", ".ass", ".ssa", ".vtt", ".txt",
+}
+
+
+def _release_stem(name: str) -> str:
+    """The name without a media/subtitle extension, keeping release dots.
+
+    ``Path.stem`` also eats a trailing ``.2008`` from a release name that has
+    no extension, so only known media and subtitle extensions are removed.
+    """
+    base = os.path.basename(name or "")
+    root, ext = os.path.splitext(base)
+    return root if ext.lower() in _MEDIA_EXTENSIONS else base
+
+
+def _plausible_release_year(word: str) -> int | None:
+    if not re.fullmatch(r"(19|20)\d{2}", word):
+        return None
+    year = int(word)
+    # A far-future year is more likely part of the title:
+    # "Blade Runner 2049" is a title, not a release year.
+    return year if 1900 <= year <= date.today().year + 1 else None
+
+
+def _parse_release_name(path: str) -> tuple[str, int | None]:
+    """Best-effort title and year from a release filename.
+
+    A fallback for when the GuessIt lookup is unavailable: cut the name at the
+    last plausible release year (``Chemical.Wedding.2008…``) or at the first
+    release tag. A leading year is treated as part of the title (``1917``,
+    ``2012``), and ``Blade Runner 2049`` keeps its number while 2017 is the
+    release year.
+    """
+    cleaned = re.sub(r"[\[\](){}]", " ", _release_stem(path))
+    words = [w for w in re.split(r"[\s._\-]+", cleaned) if w]
+
+    year: int | None = None
+    year_index: int | None = None
+    for i, word in enumerate(words):
+        found = _plausible_release_year(word)
+        if found is not None:
+            year = found
+            year_index = i
+
+    end = len(words)
+    for i, word in enumerate(words):
+        if word.lower() in _RELEASE_TAGS:
+            end = min(end, i)
+            break
+    if year_index is not None:
+        end = min(end, year_index)
+
+    title = [w for w in words[:end] if w]
+    if not title and words and _plausible_release_year(words[0]) is not None:
+        # A name that is only the title-as-year (``1917``, ``2012``).
+        title = [words[0]]
+    return " ".join(title).strip(), year
+
+
+async def _name_search(client, path: str) -> tuple[str, int | None]:
+    """The title and year to search for a file's name.
+
+    GuessIt (the endpoint VLSub uses) parses the release name first; the local
+    parser covers an unreachable GuessIt. The raw release name is only used when
+    both come up empty.
+    """
+    data = await client.guessit(Path(path).name)
+    title = str((data or {}).get("title") or "").strip()
+    year = (data or {}).get("year")
+    try:
+        year = int(year) if year not in (None, "") else None
+    except (TypeError, ValueError):
+        year = None
+    if not title:
+        title, local_year = _parse_release_name(path)
+        if year is None:
+            year = local_year
+    return title or _filename_query(path), year
+
+
+# Short words that carry no identifying weight in a title ("The", "of", ...).
+_TITLE_STOP_WORDS = {
+    "the", "a", "an", "and", "or", "of", "for", "to", "in", "on", "with",
+    "at", "by", "from", "la", "le", "les", "el", "los", "las", "de", "del",
+    "der", "die", "das", "een", "och", "og",
+}
+
+
+def _title_words(text: str) -> set[str]:
+    return {
+        w for w in re.split(r"[^a-z0-9]+", (text or "").lower())
+        if w and w not in _TITLE_STOP_WORDS
+    }
+
+
+def _candidate_year(candidate: dict) -> int | None:
+    """The year OpenSubtitles reports, or one parsed from its release name."""
+    try:
+        year = int(candidate.get("year"))
+    except (TypeError, ValueError):
+        year = None
+    if year and 1900 <= year <= 2100:
+        return year
+    for field in ("release", "file_name"):
+        _, parsed = _parse_release_name(candidate.get(field) or "")
+        if parsed:
+            return parsed
+    return None
+
+
+def _title_relevance(candidate: dict, words: set[str]) -> int:
+    """2 = every query word is in the title, 1 = plausible, 0 = unrelated."""
+    if not words:
+        return 1
+    title_words = _title_words(candidate.get("title") or "")
+    if title_words:
+        if words <= title_words:
+            return 2
+        if title_words <= words:
+            return 1
+        # A foreign or alternate title can still be identified by its release.
+    for field in ("release", "file_name"):
+        if words <= _title_words(candidate.get(field) or ""):
+            return 1
+    # No feature metadata at all: keep it rather than hide a valid subtitle we
+    # cannot classify. Candidates that name a different title are dropped.
+    return 1 if not title_words else 0
+
+
+def _filter_candidates(
+    candidates: list[dict], title: str = "", year: int | None = None
+) -> list[dict]:
+    """Drop results that clearly belong to another film, then rank the rest.
+
+    OpenSubtitles' title search is fuzzy: a query for "Chemical Wedding" also
+    returns other films with one of those words. The API's feature details give
+    us the candidate's own title and year, so filter on those and fall back to
+    the release/file name when the metadata is missing. If nothing matches, the
+    original list is returned rather than leaving the dialog empty.
+    """
+    words = _title_words(title)
+    try:
+        wanted_year = int(year) if year not in (None, "") else None
+    except (TypeError, ValueError):
+        wanted_year = None
+    if not words and wanted_year is None:
+        return list(candidates)
+
+    kept: list[tuple[int, dict]] = []
+    for candidate in candidates:
+        hash_match = bool(candidate.get("moviehash_match"))
+        score = 2 if hash_match else (_title_relevance(candidate, words) if words else 1)
+        if not hash_match and words and score == 0:
+            continue
+        candidate_year = _candidate_year(candidate)
+        if not hash_match and wanted_year and candidate_year is not None:
+            if abs(candidate_year - wanted_year) > 1:
+                continue
+            if candidate_year == wanted_year:
+                score += 1
+        kept.append((score, candidate))
+
+    if not kept:
+        return list(candidates)
+    kept.sort(key=lambda pair: (
+        -pair[0],
+        -bool(pair[1].get("from_trusted")),
+        -int(pair[1].get("download_count") or 0),
+    ))
+    return [candidate for _score, candidate in kept]
 
 @router.post("/api/subtitles/search")
 async def subtitles_search(
@@ -92,9 +283,10 @@ async def subtitles_search(
     """Search OpenSubtitles for a library file.
 
     ``method`` picks the search and is what the dialog's three search buttons
-    send: "hash" (the moviehash only), "filename" (the release name on disk) or
-    "jellyfin" (the Jellyfin item name and year). Empty means the default search:
-    the moviehash first, the Jellyfin name when that finds nothing.
+    send: "hash" (the moviehash plus file size), "filename" (the title and year
+    parsed from the release name) or "jellyfin" (the Jellyfin item name and
+    year). Empty means the default search: the moviehash first, the Jellyfin
+    name when that finds nothing.
     """
     path = path.strip()
     if not path:
@@ -150,6 +342,8 @@ async def subtitles_search(
     # fallback. "query" is the text a name search was given, for the dialog.
     used = method or "hash"
     query_used = ""
+    filter_title = ""
+    filter_year: int | None = None
     result = None
 
     async def run(label: str, where: str, **params) -> None:
@@ -179,29 +373,57 @@ async def subtitles_search(
 
     try:
         if method == "filename":
-            query = _filename_query(path)
-            await run("filename", f'"{query}"', query=query, **kind)
+            query, year = await _name_search(client, path)
+            if is_episode:
+                # As with the Jellyfin search: the episode's year is not the
+                # series year OpenSubtitles wants; the season/episode narrow it.
+                year = None
+            filter_title, filter_year = query, year
+            where = f'"{query}"' + (f" ({year})" if year else "")
+            await run("filename", where, query=query, year=year, **kind)
         elif method == "jellyfin":
-            query = _jellyfin_query(row) or Path(path).name
             # An episode's own year is not the series year OpenSubtitles wants.
             year = None if is_episode else row.get("year")
+            query = _jellyfin_query(row)
+            if not query:
+                query, year = await _name_search(client, path)
+            elif not year and not is_episode:
+                _, year = _parse_release_name(path)
+            filter_title, filter_year = query, year
             where = f'"{query}"' + (f" ({year})" if year else "")
             await run("jellyfin", where, query=query, year=year, **kind)
         elif method == "hash":
-            # Hash only: an exact match for this release, and nothing else.
+            # Hash plus size: an exact match for this release, and nothing else.
             moviehash, size = await asyncio.to_thread(opensubtitles_hash, local)
-            await run("hash", f"{moviehash} ({size} B)", moviehash=moviehash)
+            await run(
+                "hash",
+                f"{moviehash} ({size} B)",
+                moviehash=moviehash,
+                moviebytesize=size,
+            )
         else:
             # Default: hash first, name when that finds nothing.
             if reachable:
                 moviehash, size = await asyncio.to_thread(opensubtitles_hash, local)
-                await run("hash", f"{moviehash} ({size} B)", moviehash=moviehash)
+                await run(
+                    "hash",
+                    f"{moviehash} ({size} B)",
+                    moviehash=moviehash,
+                    moviebytesize=size,
+                )
             else:
                 base["note"] = "File unreachable — searched by name only."
             if result is None or result["total_count"] == 0:
                 used = "name"
-                query = _jellyfin_query(row) or Path(path).name
-                await run("name", f'"{query}"', query=query, **kind)
+                year = None if is_episode else row.get("year")
+                query = _jellyfin_query(row)
+                if not query:
+                    query, year = await _name_search(client, path)
+                elif not year and not is_episode:
+                    _, year = _parse_release_name(path)
+                filter_title, filter_year = query, year
+                where = f'"{query}"' + (f" ({year})" if year else "")
+                await run("name", where, query=query, year=year, **kind)
     except OpenSubtitlesError as exc:
         log("Search", "WARN", f"Subtitle search failed {Path(path).name}: {exc}")
         notifications.publish(
@@ -217,7 +439,13 @@ async def subtitles_search(
         )
         return JSONResponse({**base, "ok": False, "error": str(exc)}, status_code=502)
 
-    total = result["total_count"] if result else 0
+    raw_candidates = (result or {}).get("data") or []
+    candidates = raw_candidates
+    if used in ("name", "filename", "jellyfin"):
+        # Name searches are fuzzy at the API; keep the subtitles that actually
+        # belong to this title/year instead of every film sharing a word.
+        candidates = _filter_candidates(raw_candidates, filter_title, filter_year)
+    total = len(candidates)
     if total:
         notifications.publish(
             "success",
@@ -250,13 +478,30 @@ async def subtitles_search(
             "method": used,
             "query": query_used,
             "total": total,
-            "candidates": (result or {}).get("data") or [],
+            "candidates": candidates,
         }
     )
 
 
+async def _sync_after_download(path: str, item_id: str) -> None:
+    """Tell Jellyfin about the new subtitle after the response is sent.
+
+    This is deliberately best-effort: the subtitle is already saved, so a
+    Jellyfin outage must not turn a successful download into an error response.
+    """
+    from .media import sync_path
+
+    try:
+        error = await sync_path(path, item_id)
+    except Exception as exc:  # noqa: BLE001 — background sync must never escape
+        error = str(exc) or exc.__class__.__name__
+    if error:
+        log("Search", "WARN", f"Jellyfin sync after download failed: {error}")
+
+
 @router.post("/api/subtitles/download")
 async def subtitles_download(
+    background_tasks: BackgroundTasks = None,
     user: str = Depends(require_login),
     x_jftools: str = Header(default=""),
     path: str = Form(""),
@@ -323,7 +568,27 @@ async def subtitles_download(
 
     client = get_opensubtitles()
     try:
-        data = await client.download(file_id_int, sub_format)
+        data = await asyncio.wait_for(
+            client.download(file_id_int, sub_format),
+            timeout=_DOWNLOAD_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        exc = OpenSubtitlesError(
+            "OpenSubtitles did not respond in time. Try again in a moment."
+        )
+        log("Search", "ERROR", f"Subtitle download failed: {exc}")
+        notifications.publish(
+            "error",
+            "Subtitle download failed",
+            f"{Path(path).name} — {exc}",
+            source="Search",
+            tab="Search",
+            detail_match=[Path(path).name, os.path.basename(target)],
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=504)
     except OpenSubtitlesError as exc:
         log("Search", "ERROR", f"Subtitle download failed: {exc}")
         notifications.publish(
@@ -377,21 +642,10 @@ async def subtitles_download(
     # Until then the Search tab shows "Not scanned".
     _mark_unscanned(path)
 
-    # Tell Jellyfin a subtitle appeared and ask it to re-probe the item so the
-    # new track shows up right away.
-    from .media import sync_path
-
-    jellyfin = await sync_path(path, row.get("id") or "")
-    if jellyfin:
-        log("Search", "WARN", f"Jellyfin sync after download failed: {jellyfin}")
-
-    detail = f"{Path(path).name} — Saved {os.path.basename(target)}."
-    if jellyfin:
-        detail += f" Jellyfin warning: {jellyfin}."
     notifications.publish(
-        "warning" if jellyfin else "success",
-        "Subtitle download complete with warning" if jellyfin else "Subtitle download complete",
-        detail,
+        "success",
+        "Subtitle download complete",
+        f"{Path(path).name} — Saved {os.path.basename(target)}.",
         source="Search",
         tab="Search",
         detail_match=[Path(path).name, os.path.basename(target)],
@@ -400,6 +654,14 @@ async def subtitles_download(
         link_label="Show in Search",
     )
 
+    # FastAPI injects BackgroundTasks for real requests, so Jellyfin is told
+    # about the new file after this response. Tests and any direct caller that
+    # omits it still get the sync, just synchronously.
+    if background_tasks is not None:
+        background_tasks.add_task(_sync_after_download, path, row.get("id") or "")
+    else:
+        await _sync_after_download(path, row.get("id") or "")
+
     return JSONResponse(
         {
             "ok": True,
@@ -407,6 +669,5 @@ async def subtitles_download(
             "file": os.path.basename(target),
             "remaining": remaining,
             "unscanned": True,
-            "jellyfin": jellyfin,
         }
     )

@@ -1,11 +1,13 @@
 """Tests for the OpenSubtitles client and the subtitle download routes."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import BackgroundTasks
 
 import app.jellyfin_id as jellyfin_id
 import app.opensubtitles as osmod
@@ -175,7 +177,10 @@ async def test_search_flattens_candidates():
                             "download_count": 100,
                             "feature_details": {"movie_name": "Dune", "year": 2021},
                             "uploader": {"name": "u1"},
-                            "files": [{"file_id": 7, "file_name": "dune.en.srt"}],
+                            "files": [
+                                {"file_id": 7, "file_name": "dune.en.srt"},
+                                {"file_name": "no-id.srt"},
+                            ],
                         },
                     }
                 ],
@@ -185,6 +190,7 @@ async def test_search_flattens_candidates():
     client = OpenSubtitlesClient("key", transport=httpx.MockTransport(handler))
     result = await client.search(query="Dune")
     assert result["total_count"] == 1
+    assert len(result["data"]) == 1  # the file without an id was dropped
     assert result["data"][0]["file_id"] == 7
     assert result["data"][0]["language"] == "en"
     assert result["data"][0]["title"] == "Dune"
@@ -217,6 +223,33 @@ async def test_search_error_maps_message():
     client = OpenSubtitlesClient("key", transport=httpx.MockTransport(handler))
     with pytest.raises(OpenSubtitlesError, match="more than 5"):
         await client.search(query="x")
+
+
+async def test_guessit_sends_the_filename_and_returns_the_parse():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(
+            200, json={"title": "Chemical Wedding", "year": 2008}
+        )
+
+    client = OpenSubtitlesClient("key", transport=httpx.MockTransport(handler))
+    data = await client.guessit("Chemical.Wedding.2008.1080p.mkv")
+
+    assert seen["path"] == "/api/v1/utilities/guessit"
+    assert seen["params"]["filename"] == "Chemical.Wedding.2008.1080p.mkv"
+    assert data == {"title": "Chemical Wedding", "year": 2008}
+
+
+async def test_guessit_returns_empty_when_the_lookup_fails():
+    def handler(request):
+        return httpx.Response(500)
+
+    client = OpenSubtitlesClient("key", transport=httpx.MockTransport(handler))
+    assert await client.guessit("x.mkv") == {}
+    assert await client.guessit("") == {}
 
 
 async def test_login_stores_token_and_remaining():
@@ -480,15 +513,21 @@ def os_env(tmp_path, monkeypatch):
 
 
 class FakeOSClient:
-    def __init__(self, results=None, fail=None, remaining=17):
+    def __init__(self, results=None, fail=None, remaining=17, guess_result=None):
         self.results = results or []
         self.fail = fail
         self._remaining = remaining
+        self.guess_result = guess_result or {}
         self.searches = []
         self.downloads = []
+        self.guessed = []
 
     def remaining(self):
         return self._remaining
+
+    async def guessit(self, filename):
+        self.guessed.append(filename)
+        return self.guess_result
 
     async def search(self, **params):
         self.searches.append(params)
@@ -579,10 +618,149 @@ async def test_search_route_filename(os_env, monkeypatch):
     data = _json(resp)
     assert data["ok"] is True
     assert data["method"] == "filename"
-    assert data["query"] == "Movie (2020)"
-    assert fake.searches[0]["query"] == "Movie (2020)"
+    assert data["query"] == "Movie"
+    assert fake.searches[0]["query"] == "Movie"
+    assert fake.searches[0]["year"] == 2020
     assert fake.searches[0]["type"] == "movie"
     assert "moviehash" not in fake.searches[0]  # the hash is not used
+
+
+async def test_search_route_filename_uses_guessit_for_release_names(os_env, monkeypatch):
+    fake = FakeOSClient(
+        results=[],
+        guess_result={"title": "Chemical Wedding", "year": 2008},
+    )
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    jellyfin_id._state["rows"].append(
+        {
+            "id": "cw",
+            "type": "Movie",
+            "path": "/Media/Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+            "file": "Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+            "name": "Chemical Wedding",
+            "series": "",
+            "display": "Chemical Wedding (2008)",
+            "year": 2008,
+        }
+    )
+    resp = await sub.subtitles_search(
+        path="/Media/Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+        language="",
+        method="filename",
+    )
+    data = _json(resp)
+    assert data["ok"] is True
+    assert fake.guessed == ["Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv"]
+    # The tags are dropped; only the title and year are searched.
+    assert fake.searches[0]["query"] == "Chemical Wedding"
+    assert fake.searches[0]["year"] == 2008
+
+
+async def test_search_route_filename_falls_back_to_local_parse(os_env, monkeypatch):
+    fake = FakeOSClient(results=[])  # GuessIt returns nothing
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    jellyfin_id._state["rows"].append(
+        {
+            "id": "cw",
+            "type": "Movie",
+            "path": "/Media/Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+            "file": "Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+            "name": "Chemical Wedding",
+            "series": "",
+            "display": "Chemical Wedding (2008)",
+            "year": 2008,
+        }
+    )
+    resp = await sub.subtitles_search(
+        path="/Media/Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv",
+        language="",
+        method="filename",
+    )
+    data = _json(resp)
+    assert data["ok"] is True
+    assert fake.searches[0]["query"] == "Chemical Wedding"
+    assert fake.searches[0]["year"] == 2008
+
+
+def test_parse_release_name_local_fallback():
+    assert subtitle_search._parse_release_name(
+        "Chemical.Wedding.2008.1080p.BluRay.x264-YTS.mkv"
+    ) == ("Chemical Wedding", 2008)
+    assert subtitle_search._parse_release_name("Movie (2020).mkv") == ("Movie", 2020)
+    assert subtitle_search._parse_release_name("Blade.Runner.2049.2017.1080p.mkv") == (
+        "Blade Runner 2049",
+        2017,
+    )
+    assert subtitle_search._parse_release_name("1917.2019.1080p.mkv") == ("1917", 2019)
+    assert subtitle_search._parse_release_name("2012.2009.1080p.mkv") == ("2012", 2009)
+
+
+def test_filter_candidates_keeps_the_requested_title_and_year():
+    candidates = [
+        _candidate(file_id=1, title="Chemical Wedding", year=2008, moviehash_match=False),
+        _candidate(file_id=2, title="Wedding Crashers", year=2005, moviehash_match=False),
+        _candidate(file_id=3, title="Chemical Wedding", year=2009, moviehash_match=False),
+        _candidate(file_id=4, title="Chemical Wedding", year=2015, moviehash_match=False),
+        # An exact file hash match is about this release whatever its metadata
+        # says, so it is always kept.
+        _candidate(file_id=5, title="Another Film", year=1999, moviehash_match=True),
+    ]
+
+    filtered = subtitle_search._filter_candidates(candidates, "Chemical Wedding", 2008)
+
+    assert {candidate["file_id"] for candidate in filtered} == {1, 3, 5}
+
+
+def test_filter_candidates_returns_the_original_list_when_nothing_matches():
+    candidates = [
+        _candidate(file_id=1, title="Another Film", year=1999, moviehash_match=False),
+        _candidate(file_id=2, title="Wedding Crashers", year=2005, moviehash_match=False),
+    ]
+
+    filtered = subtitle_search._filter_candidates(candidates, "Chemical Wedding", 2008)
+
+    assert filtered == candidates
+
+
+async def test_search_route_filters_fuzzy_name_results(os_env, monkeypatch):
+    fake = FakeOSClient(
+        results=[
+            _candidate(file_id=11, title="Movie", year=2020, moviehash_match=False),
+            _candidate(
+                file_id=12,
+                title="Wedding Crashers",
+                year=2005,
+                moviehash_match=False,
+            ),
+        ],
+        guess_result={"title": "Movie", "year": 2020},
+    )
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+
+    resp = await sub.subtitles_search(
+        path="/Media/Movie (2020).mkv", language="", method="filename"
+    )
+    data = _json(resp)
+
+    assert data["ok"] is True
+    assert data["total"] == 1
+    assert [candidate["file_id"] for candidate in data["candidates"]] == [11]
+
+
+async def test_search_route_hash_sends_the_file_size(os_env, monkeypatch):
+    fake = FakeOSClient(results=[_candidate()])
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    await sub.subtitles_search(path="/Media/Movie (2020).mkv", language="", method="hash")
+    assert fake.searches[0]["moviehash"]
+    assert fake.searches[0]["moviebytesize"] == 1024
+
+
+async def test_search_route_name_fallback_uses_the_year(os_env, monkeypatch):
+    fake = FakeOSClient(results=[])
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    await sub.subtitles_search(path="/Media/Movie (2020).mkv", language="", method="")
+    assert fake.searches[1]["query"] == "Movie"
+    assert fake.searches[1]["year"] == 2020
 
 
 async def test_search_route_jellyfin_name_uses_the_year(os_env, monkeypatch):
@@ -751,6 +929,50 @@ async def test_download_route_saves_next_to_video(os_env, monkeypatch):
     assert "/Media/Movie (2020).mkv" not in sub._state["ok"]
     # Jellyfin is told a subtitle appeared.
     assert jf_fake.paths == [["/Media/Movie (2020).mkv"]]
+
+
+async def test_download_returns_before_jellyfin_sync_runs(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    jf_fake = FakeJFClient()
+    monkeypatch.setattr(jf, "get_client", lambda: jf_fake)
+    tasks = BackgroundTasks()
+
+    resp = await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1", background_tasks=tasks,
+    )
+
+    assert _json(resp)["ok"] is True
+    assert jf_fake.paths == []  # the response did not wait for Jellyfin
+    assert len(tasks.tasks) == 1
+    await tasks()
+    assert jf_fake.paths == [["/Media/Movie (2020).mkv"]]
+
+
+async def test_download_times_out_without_losing_the_subtitle_list(os_env, monkeypatch):
+    class SlowClient(FakeOSClient):
+        async def download(self, file_id, sub_format="srt"):
+            await asyncio.sleep(1)
+
+    fake = SlowClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    monkeypatch.setattr(subtitle_search, "_DOWNLOAD_TIMEOUT_SECONDS", 0.01)
+
+    resp = await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1",
+    )
+
+    assert resp.status_code == 504
+    assert "did not respond" in _json(resp)["error"]
+    assert not (os_env / "Movie (2020).en.srt").exists()
+    items, _latest, _more = notifications.query()
+    event = items[-1]
+    assert event["kind"] == "error"
+    assert event["title"] == "Subtitle download failed"
 
 
 async def test_download_notification_links_to_the_media(os_env, monkeypatch):
