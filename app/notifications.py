@@ -41,6 +41,12 @@ MAX_DETAIL_CHARS = MAX_MESSAGE_CHARS
 # seconds of publishing, so a short window keeps unrelated activity out.
 DETAIL_WINDOW_SECONDS = 180
 KINDS = {"success", "error", "warning", "info"}
+# A notification's effective severity is the worst of its own kind and any
+# attached log line, so a "success" that carries an ERROR line displays as an
+# error in the toast, list, detail view and badge.
+SEVERITY_RANK = {"info": 0, "success": 1, "warning": 2, "error": 3}
+_ERROR_LEVELS = {"ERROR", "CRITICAL", "FATAL", "CRIT"}
+_WARNING_LEVELS = {"WARN", "WARNING"}
 
 _STORE_FILE = config.data_dir / "notifications.json"
 _lock = threading.RLock()
@@ -74,6 +80,29 @@ def _clean_details(value: Any) -> list[dict]:
         if len(details) >= MAX_DETAIL_LINES:
             break
     return details
+
+
+def _level_severity(level: Any) -> str | None:
+    """Map a log level to the severity it implies, or None for INFO/DEBUG."""
+    name = str(level or "").strip().upper()
+    if name in _ERROR_LEVELS:
+        return "error"
+    if name in _WARNING_LEVELS:
+        return "warning"
+    return None
+
+
+def _severity(event: dict) -> str:
+    """The worst severity in an event: its kind plus every detail line."""
+    kind = event.get("kind") if event.get("kind") in KINDS else "info"
+    severity = kind
+    rank = SEVERITY_RANK[kind]
+    for item in event.get("details") or []:
+        line = _level_severity(item.get("level"))
+        if line is not None and SEVERITY_RANK[line] > rank:
+            severity = line
+            rank = SEVERITY_RANK[line]
+    return severity
 
 
 def _detail_filters(value: Any) -> list[str]:
@@ -252,11 +281,15 @@ def _summary(event: dict) -> dict:
     """Event without its log lines, plus how many are there and how bad they are."""
     out = {key: value for key, value in event.items() if key != "details"}
     details = event.get("details") or []
+    out["severity"] = _severity(event)
     out["detail_count"] = len(details)
     out["warning_count"] = sum(
-        1 for item in details if item.get("level") in ("WARN", "WARNING", "ERROR")
+        1 for item in details
+        if _level_severity(item.get("level")) in ("warning", "error")
     )
-    out["error_count"] = sum(1 for item in details if item.get("level") == "ERROR")
+    out["error_count"] = sum(
+        1 for item in details if _level_severity(item.get("level")) == "error"
+    )
     return out
 
 
@@ -306,7 +339,9 @@ def get(event_id: int | str, user: str | None = None) -> dict | None:
         _load_locked()
         for event in _events:
             if int(event["id"]) == wanted and _visible(event, user):
-                return dict(event)
+                out = dict(event)
+                out["severity"] = _severity(event)
+                return out
     return None
 
 

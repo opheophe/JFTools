@@ -69,7 +69,9 @@ existing server over the API.
   navigating away or reloading the page does not lose them. Clicking a
   notification opens the task's own log lines (warnings and errors included),
   so "complete with warnings" tells you what warned instead of sending you to
-  the search page. Error toasts stay until dismissed.
+  the search page. A result's severity is the worst of its own kind and any
+  attached warning/error line, and the bell badge takes the worst severity
+  among unread results. Error toasts stay until dismissed.
 - Player: the **Play** action on a row streams a library file in a small popup
   window — seek, speed, jump to a time — with any subtitle track attached
   (embedded streams extracted, external files converted to WebVTT). Files whose

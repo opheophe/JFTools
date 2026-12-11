@@ -258,3 +258,48 @@ async def test_detail_endpoint_returns_log_lines_and_404s():
 
     missing = await notifications.api_notification("999999", user="alice")
     assert missing.status_code == 404
+
+
+def test_a_warning_detail_line_promotes_a_success_notification():
+    event_id = notifications.publish(
+        "success",
+        "Track edit complete",
+        details=[
+            {"level": "INFO", "message": "movie.mkv: wrote subtitle"},
+            {"level": "WARN", "message": "movie.mkv: one track skipped"},
+        ],
+    )
+
+    items, _latest, _more = notifications.query()
+    item = next(event for event in items if event["id"] == event_id)
+
+    assert item["kind"] == "success"
+    assert item["severity"] == "warning"
+    assert item["warning_count"] == 1
+    assert item["error_count"] == 0
+
+    full = notifications.get(event_id)
+    assert full["severity"] == "warning"
+
+
+def test_critical_and_fatal_lines_are_errors_and_promote_the_event():
+    event_id = notifications.publish(
+        "success",
+        "Backup complete",
+        details=[
+            {"level": "WARN", "message": "backup: one file was skipped"},
+            {"level": "ERROR", "message": "backup: one file failed"},
+            {"level": "CRITICAL", "message": "backup: archive damaged"},
+            {"level": "FATAL", "message": "backup: could not continue"},
+        ],
+    )
+
+    items, _latest, _more = notifications.query()
+    item = next(event for event in items if event["id"] == event_id)
+
+    assert item["severity"] == "error"
+    assert item["warning_count"] == 4
+    assert item["error_count"] == 3
+
+    full = notifications.get(event_id)
+    assert full["severity"] == "error"
