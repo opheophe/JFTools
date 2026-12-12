@@ -8,7 +8,9 @@ own directories) is refused, so the browser can never leave the media folders.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 import shutil
 import stat as stat_mod
 import time
@@ -20,12 +22,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from . import notifications
 from .config import config
 from .logs import log
+from .media_probe import _external_subtitles
 from .paths import resolve_path
 from .web import BASE_DIR, require_login, templates
 
 router = APIRouter()
 
 _MAX_ENTRIES = 2000
+_ITEM_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def _deny_dirs() -> list[str]:
@@ -188,6 +192,132 @@ def rename_entry(path: str, new_name: str, roots: list[str]) -> dict:
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "src": src, "dst": dst}
+
+
+def _renamed_file_name(src: str, new_name: str) -> str | None:
+    """Validate a requested name, adding the old extension when it is omitted."""
+    name = (new_name or "").strip()
+    if _bad_name(name):
+        return None
+    if not Path(name).suffix:
+        ext = Path(src).suffix
+        if ext:
+            name += ext
+    if _bad_name(name):
+        return None
+    return name
+
+
+def rename_media_entry(path: str, new_name: str, roots: list[str]) -> dict:
+    """Rename a media file and every external subtitle belonging to it.
+
+    Subtitle suffixes are copied verbatim from the old stem, so
+    ``Old.en.srt`` becomes ``New.en.srt`` and ``Old.sv.forced.srt`` keeps its
+    language and flags. Everything is checked before the first rename; if a
+    later operation fails, the files already changed are renamed back.
+    """
+    src = _mut_source(path, roots)
+    if not src:
+        return {"ok": False, "error": "That path is outside the media folders."}
+    if not os.path.isfile(src):
+        return {"ok": False, "error": "Only a file can be renamed."}
+    name = _renamed_file_name(src, new_name)
+    if name is None:
+        return {"ok": False, "error": "Invalid name."}
+
+    folder = os.path.dirname(src)
+    dst = os.path.join(folder, name)
+    if os.path.normcase(os.path.realpath(dst)) == os.path.normcase(src):
+        return {"ok": True, "src": src, "dst": dst, "subtitles": []}
+    if os.path.lexists(dst):
+        return {"ok": False, "error": "A file with that name already exists."}
+
+    old_stem = Path(src).stem
+    new_stem = Path(name).stem
+    old_lower = old_stem.casefold()
+    sidecars: list[tuple[str, str, str, str]] = []
+    for entry in sorted(_external_subtitles(src), key=lambda e: e["file"].casefold()):
+        old_file = entry["file"]
+        if old_file.casefold()[: len(old_lower)] != old_lower:
+            continue
+        suffix = old_file[len(old_stem):]
+        if not suffix.startswith("."):
+            continue
+        target = new_stem + suffix
+        if os.path.normcase(target) == os.path.normcase(old_file):
+            continue
+        old_path = os.path.join(folder, old_file)
+        target_path = os.path.join(folder, target)
+        if os.path.lexists(target_path):
+            return {"ok": False, "error": f"{target} already exists."}
+        sidecars.append((old_file, target, old_path, target_path))
+
+    moved: list[tuple[str, str]] = []
+    try:
+        os.rename(src, dst)
+        moved.append((dst, src))
+        for _old, _target, old_path, target_path in sidecars:
+            os.rename(old_path, target_path)
+            moved.append((target_path, old_path))
+    except OSError as exc:
+        # Put back whatever was already renamed, newest first.
+        for current, original in reversed(moved):
+            try:
+                os.rename(current, original)
+            except OSError:
+                pass
+        return {"ok": False, "error": str(exc)}
+
+    return {
+        "ok": True,
+        "src": src,
+        "dst": dst,
+        "subtitles": [
+            {"from": old, "to": target}
+            for old, target, _old_path, _target_path in sidecars
+        ],
+    }
+
+
+def rename_info_entry(path: str, roots: list[str]) -> dict:
+    """Details the rename dialog needs before changing anything on disk."""
+    src = _mut_source(path, roots)
+    if not src or not os.path.isfile(src):
+        return {"ok": False, "error": "The file is not reachable."}
+    stem = Path(src).stem
+    subtitles = []
+    for entry in sorted(_external_subtitles(src), key=lambda e: e["file"].casefold()):
+        file = entry["file"]
+        suffix = file[len(stem):] if file.casefold().startswith(stem.casefold()) else ""
+        subtitles.append({**entry, "suffix": suffix})
+    return {
+        "ok": True,
+        "file": os.path.basename(src),
+        "ext": Path(src).suffix,
+        "subtitles": subtitles,
+        "mgmt": config.settings.file_mgmt,
+    }
+
+
+def _path_with_basename(path: str, name: str) -> str:
+    """Replace the final segment of a Jellyfin/local path, keeping its style."""
+    cut = max(path.rfind("/"), path.rfind("\\"))
+    return path[: cut + 1] + name if cut >= 0 else name
+
+
+def _move_scan_entry(old_path: str, new_path: str, subtitle_map: dict[str, str]) -> None:
+    """Keep the scan store keyed by the renamed Jellyfin path."""
+    from .scan_store import _save_state, _state
+
+    entry = _state["files"].pop(old_path, None)
+    if entry is None:
+        return
+    for sub in entry.get("external") or []:
+        if isinstance(sub, dict) and sub.get("file") in subtitle_map:
+            sub["file"] = subtitle_map[sub["file"]]
+    _state["files"][new_path] = entry
+    _state["ok"] = [new_path if p == old_path else p for p in _state["ok"]]
+    _save_state()
 
 
 def move_entry(path: str, target_dir: str, roots: list[str]) -> dict:
@@ -388,9 +518,26 @@ async def api_files_list(path: str = "", user: str = Depends(require_login)):
     )
 
 
+@router.get("/api/files/rename-info")
+async def api_files_rename_info(
+    path: str = "",
+    user: str = Depends(require_login),
+):
+    """Name details and sidecar subtitles for the rename dialog."""
+    roots = browser_roots()
+    if not roots:
+        return JSONResponse(
+            {"ok": False, "error": "No media folders found."}, status_code=403
+        )
+    info = await asyncio.to_thread(rename_info_entry, path, roots)
+    if not info["ok"]:
+        return JSONResponse(info, status_code=400)
+    return JSONResponse(info)
+
+
 # ---- mutations --------------------------------------------------------------
-# These are sync endpoints (run in FastAPI's thread pool) because the file
-# operations can be slow (large files on a NAS).
+# File operations can be slow (large files on a NAS), so sync routes run in
+# FastAPI's thread pool and async routes offload them with asyncio.to_thread.
 
 
 def _mutation_error(resp: dict) -> JSONResponse:
@@ -440,9 +587,10 @@ def _publish_file_result(
 
 
 @router.post("/api/files/rename")
-def api_files_rename(
+async def api_files_rename(
     path: str = Form(""),
     name: str = Form(""),
+    item_id: str = Form(""),
     user: str = Depends(require_login),
     x_jftools: str = Header(default=""),
 ):
@@ -452,19 +600,79 @@ def api_files_rename(
     roots = browser_roots()
     if not roots:
         return JSONResponse({"ok": False, "error": "No media folders found."}, status_code=403)
-    result = rename_entry(path, name, roots)
-    if result["ok"]:
-        log("Files", "INFO", f"Renamed: {result['src']} -> {result['dst']}")
-        _publish_file_result(
-            "rename",
-            result,
-            user,
-            detail=f"{os.path.basename(result['src'])} → {os.path.basename(result['dst'])}",
-        )
-        return JSONResponse({"ok": True, "message": "Renamed."})
-    log("Files", "WARN", f"Rename refused ({result.get('error')}): {path}")
-    _publish_file_result("rename", result, user, detail=path)
-    return _mutation_error(result)
+
+    result = await asyncio.to_thread(rename_media_entry, path, name, roots)
+    if not result["ok"]:
+        log("Files", "WARN", f"Rename refused ({result.get('error')}): {path}")
+        _publish_file_result("rename", result, user, detail=path)
+        return _mutation_error(result)
+
+    src_name = os.path.basename(result["src"])
+    dst_name = os.path.basename(result["dst"])
+    log("Files", "INFO", f"Renamed: {result['src']} -> {result['dst']}")
+
+    item_id = (item_id or "").strip()
+    if item_id and not _ITEM_ID_RE.fullmatch(item_id):
+        item_id = ""
+    row = None
+    try:
+        from .subtitles import _library_row
+
+        row = _library_row(path)
+        if row and not item_id:
+            item_id = str(row.get("id") or "")
+    except Exception:  # noqa: BLE001 — the rename already succeeded
+        row = None
+
+    new_path = _path_with_basename(path, dst_name)
+    jellyfin = None
+    if row or item_id:
+        try:
+            from .jellyfin_id import rename_cached_path
+
+            rename_cached_path(path, new_path)
+        except Exception:  # noqa: BLE001 — the media file is already safe
+            pass
+        try:
+            _move_scan_entry(
+                path,
+                new_path,
+                {sub["from"]: sub["to"] for sub in result["subtitles"]},
+            )
+        except Exception:  # noqa: BLE001 — keep the menu usable without the scan store
+            pass
+        from .media import sync_path
+
+        jellyfin = await sync_path(new_path, item_id)
+        if jellyfin:
+            log("Files", "WARN", f"Jellyfin sync after rename failed: {jellyfin}")
+
+    detail = f"{src_name} → {dst_name}."
+    count = len(result["subtitles"])
+    if count:
+        detail += f" {count} subtitle file{'s' if count != 1 else ''} renamed."
+    if jellyfin:
+        detail += f" Jellyfin warning: {jellyfin}."
+    notifications.publish(
+        "warning" if jellyfin else "success",
+        "File rename complete with warning" if jellyfin else "File renamed",
+        detail,
+        source="Files",
+        tab="Files",
+        user=user,
+        url="/files",
+        link_label="Open Files",
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": "Renamed.",
+            "path": new_path,
+            "file": dst_name,
+            "subtitles": result["subtitles"],
+            "jellyfin": jellyfin,
+        }
+    )
 
 
 @router.post("/api/files/move")

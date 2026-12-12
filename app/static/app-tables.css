@@ -79,6 +79,8 @@
 .id-google-btn:disabled { opacity: 0.5; cursor: default; }
 .id-google-btn.id-btn-open { color: var(--teal); border-color: var(--teal); }
 .id-google-btn.id-btn-open:hover { background: rgba(79, 195, 217, 0.16); }
+.id-google-btn.id-btn-file { color: var(--accent); border-color: var(--accent); }
+.id-google-btn.id-btn-file:hover { background: rgba(79, 140, 255, 0.14); }
 .id-google-btn.id-btn-sync { color: var(--rescan); border-color: var(--rescan); }
 .id-google-btn.id-btn-sync:hover { background: rgba(224, 164, 88, 0.16); }
 .id-google-btn.id-btn-play { color: var(--ok); border-color: var(--ok); }

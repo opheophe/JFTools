@@ -11,12 +11,15 @@ existing server over the API.
 - Web UI with pages for server activity, Jellyfin users, libraries and Movie
   Match (comparing on-disk files to Jellyfin's metadata).
 - File browser: browse the media folders from Movie Match/Search's
-  "Open → File browser" (or `/files`). Browsing is confined to the mapped
+  "File → File Browser" (or `/files`). Browsing is confined to the mapped
   media folders — anything else, including symlink escapes, is refused.
 - File management (rename and delete) behind a Settings toggle, **off by
-  default**. Deletion is permanent (with a confirmation dialog), every change
-  is logged, mutations require a same-origin CSRF header, and after a change
-  you can trigger a Jellyfin library rescan with one click.
+  default**. Renaming a media item from a row also renames its external
+  subtitle files (keeping their language tags) and tells Jellyfin about the
+  new name.
+  Deletion is permanent (with a confirmation dialog), every change is logged,
+  mutations require a same-origin CSRF header, and after a change you can
+  trigger a Jellyfin library rescan with one click.
 - First-run setup: on first launch you choose your own local login (username +
   password) — no default credentials. The local password works on your local
   network, and any Jellyfin admin account works from anywhere. Failed-login
@@ -292,8 +295,8 @@ path is configured in-app only.
 
 Notes:
 - **Remote browsing:** a web page cannot open Explorer on the device viewing it.
-  Use **Open → Show path** on any row to copy the mapped folder, then paste it
-  into Explorer on a Windows PC that can reach the share.
+  Use **File → Show path** on any row (or click **File**) to copy the mapped
+  folder, then paste it into Explorer on a Windows PC that can reach the share.
 - **Permissions:** the app runs as `PUID:PGID` in Docker (or your user when run
   locally); those credentials need read (and, for writes, write) access to the
   mapped folders.

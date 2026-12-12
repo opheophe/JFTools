@@ -23,11 +23,17 @@ function rowActions(r, cfg) {
   } else if ((r.type === "Series" || r.type === "Episode") && urls.sonarr) {
     openItems.push(hoverMenuLink(urls.sonarr + enc(r.series || r.name), "Sonarr"));
   }
-  if (r.path) {
-    openItems.push(hoverMenuLink("/files?path=" + enc(r.path), "File browser"));
-    openItems.push(hoverMenuAction("Show path", () => showFolderPath(r)));
-  }
   td.appendChild(hoverMenuButton("Open", openItems, "open"));
+
+  const fileItems = [];
+  if (r.path) {
+    fileItems.push(hoverMenuAction("Show path", () => copyFolderPath(r)));
+    fileItems.push(hoverMenuLink("/files?path=" + enc(r.path), "File Browser"));
+    if (r.type !== "Series") {
+      fileItems.push(hoverMenuAction("Rename file", () => openRenameDialog(r)));
+    }
+    td.appendChild(hoverMenuButton("File", fileItems, "file", () => copyFolderPath(r)));
+  }
 
   const syncItems = [];
   if (r.path) {

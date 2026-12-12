@@ -1,11 +1,12 @@
 "use strict";
 
-// ---- folder path dialog -----------------------------------------------------
+// ---- row file actions -------------------------------------------------------
 //
 // A browser cannot launch Explorer on the device viewing the page, and rows
 // carry the Jellyfin path rather than the mapped one. "Show path" asks the
-// server for the folder after the Media-path translation, then offers it for
-// copying into Explorer on a Windows PC that can reach the share.
+// server for the folder after the Media-path translation and copies it straight
+// to the clipboard. "Rename file" renames the file on disk, together with any
+// external subtitles next to it, then asks Jellyfin to pick up the change.
 
 function copyTextFallback(text) {
   // JFTools is normally served over plain HTTP on the LAN, where the async
@@ -31,15 +32,77 @@ function copyText(text) {
   return Promise.resolve(copyTextFallback(value));
 }
 
-function showFolderPath(r) {
-  if (!r || !r.path) return;
+function fileActionToast(kind, title, message, timeout) {
+  if (!window.jfNotify) return;
+  window.jfNotify({
+    kind: kind,
+    title: title,
+    message: message,
+    source: "Files",
+    timeout: timeout || 6000,
+  });
+}
 
-  const back = el("div", { class: "subdl-back" });
+async function copyFolderPath(r) {
+  if (!r || !r.path) return;
+  let data;
+  try {
+    data = await getJSON("/api/paths/folder?path=" + encodeURIComponent(r.path) +
+      "&is_dir=" + (r.type === "Series" ? "1" : "0"));
+  } catch (err) {
+    fileActionToast("error", "Could not resolve the path", String(err), 10000);
+    return;
+  }
+  if (!data || !data.ok) {
+    fileActionToast(
+      "error", "Could not resolve the path",
+      (data && data.error) || "The server did not return a path.",
+      10000
+    );
+    return;
+  }
+  const path = data.local_folder || data.folder || "";
+  if (!path) {
+    fileActionToast("error", "No path available", "This item has no folder path.");
+    return;
+  }
+  const ok = await copyText(path);
+  if (ok) {
+    fileActionToast("success", "Path copied", path);
+  } else {
+    fileActionToast(
+      "error", "Could not copy the path",
+      path + " — select it manually and press Ctrl+C.",
+      10000
+    );
+  }
+}
+
+function renameSuggestion(r) {
+  const file = String((r && r.file) || (r && r.path) || "").replace(/^.*[\\/]/, "");
+  const dot = file.lastIndexOf(".");
+  const ext = dot > 0 ? file.slice(dot) : "";
+  const jellyfinName = String((r && (r.display || r.name)) || (dot > 0 ? file.slice(0, dot) : file));
+  let name = jellyfinName
+    .replace(/[<>:"\/\\|?*\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/g, "")
+    .trim();
+  if (!name) name = dot > 0 ? file.slice(0, dot) : file;
+  if (ext && name.toLowerCase().slice(-ext.length) !== ext.toLowerCase()) name += ext;
+  return { name: name, file: file };
+}
+
+function openRenameDialog(r) {
+  if (!r || !r.path || r.type === "Series") return;
+  const suggestion = renameSuggestion(r);
+
+  const back = el("div", { class: "fb-modal-back" });
   const box = el("div", {
-    class: "subdl path-dialog",
+    class: "fb-modal rename-dialog",
     role: "dialog",
     "aria-modal": "true",
-    "aria-labelledby": "path-dialog-title",
+    "aria-labelledby": "rename-dialog-title",
     tabindex: "-1",
   });
   const close = () => {
@@ -49,85 +112,107 @@ function showFolderPath(r) {
   const onKey = (e) => { if (e.key === "Escape") close(); };
   document.addEventListener("keydown", onKey);
 
-  box.appendChild(el("h3", { id: "path-dialog-title", text: "Folder path" }));
+  box.appendChild(el("h3", { id: "rename-dialog-title", text: "Rename file" }));
   box.appendChild(el("p", {
     class: "muted",
-    text: "Copy this into Explorer on a Windows PC that can reach the share.",
+    text: "New name for \"" + suggestion.file + "\" (same folder):",
   }));
-
-  const list = el("div", { class: "path-dialog-list" });
-  const status = el("div", { class: "muted path-dialog-status", text: "Resolving…" });
-  box.appendChild(list);
+  const input = el("input", {
+    type: "text",
+    class: "fb-modal-input",
+    value: suggestion.name,
+    spellcheck: "false",
+  });
+  box.appendChild(input);
+  const info = el("div", { class: "rename-info", hidden: "hidden" });
+  box.appendChild(info);
+  const status = el("div", { class: "rename-status error", hidden: "hidden" });
   box.appendChild(status);
 
-  const footer = el("div", { class: "row" });
-  footer.appendChild(el("a", {
-    class: "btn-link",
-    href: "/files?path=" + encodeURIComponent(r.path),
-    target: "_blank",
-    rel: "noopener",
-    text: "File browser",
-  }));
-  const closeBtn = el("button", { type: "button", text: "Close" });
-  closeBtn.addEventListener("click", close);
-  footer.appendChild(closeBtn);
-  box.appendChild(footer);
+  const row = el("div", { class: "row" });
+  const cancel = el("button", { type: "button", text: "Cancel" });
+  const ok = el("button", { type: "button", class: "primary", text: "Rename" });
+  row.appendChild(cancel);
+  row.appendChild(ok);
+  box.appendChild(row);
 
   back.appendChild(box);
   document.body.appendChild(back);
-  back.addEventListener("click", (e) => { if (e.target === back) close(); });
-  box.focus();
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
 
-  const addPath = (label, value) => {
-    const row = el("div", { class: "path-dialog-row" });
-    row.appendChild(el("div", { class: "path-dialog-label", text: label }));
-    const line = el("div", { class: "path-dialog-line" });
-    const code = el("code", { class: "path-dialog-value", text: value, title: value });
-    const copy = el("button", { type: "button", class: "mini path-dialog-copy", text: "Copy" });
-    copy.addEventListener("click", async () => {
-      const ok = await copyText(value);
-      copy.textContent = ok ? "Copied" : "Selected";
-      copy.title = ok ? "Copied to the clipboard" : "Press Ctrl+C to copy the selected path";
-      if (!ok) {
-        const range = document.createRange();
-        range.selectNodeContents(code);
-        const sel = window.getSelection();
-        if (sel) { sel.removeAllRanges(); sel.addRange(range); }
-      }
-      window.setTimeout(() => { copy.textContent = "Copy"; }, 1600);
-    });
-    line.appendChild(code);
-    line.appendChild(copy);
-    row.appendChild(line);
-    list.appendChild(row);
+  const showError = (message) => {
+    status.hidden = false;
+    status.textContent = message;
+  };
+  const setBusy = (busy) => {
+    input.disabled = busy;
+    cancel.disabled = busy;
+    ok.disabled = busy;
+    ok.textContent = busy ? "Renaming…" : "Rename";
+  };
+  const submit = async () => {
+    const value = input.value.trim();
+    if (!value) {
+      showError("Enter a file name.");
+      input.focus();
+      return;
+    }
+    status.hidden = true;
+    setBusy(true);
+    let data;
+    try {
+      data = await requestJSON("/api/files/rename", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-JFTools": "1",
+        },
+        body: "path=" + encodeURIComponent(r.path) +
+          "&name=" + encodeURIComponent(value) +
+          "&item_id=" + encodeURIComponent(r.id || ""),
+      });
+    } catch (err) {
+      data = { ok: false, error: "Could not reach the server." };
+    }
+    if (!data || !data.ok) {
+      setBusy(false);
+      showError((data && data.error) || "Rename failed.");
+      return;
+    }
+    close();
+    if (window.jfNotifications) window.jfNotifications.checkNow();
+    if (window.subdlRefresh) window.subdlRefresh();
+    else window.setTimeout(() => window.location.reload(), 1200);
   };
 
-  getJSON("/api/paths/folder?path=" + encodeURIComponent(r.path) +
-    "&is_dir=" + (r.type === "Series" ? "1" : "0"))
+  cancel.addEventListener("click", close);
+  ok.addEventListener("click", submit);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
+  });
+  input.focus();
+  input.select();
+
+  getJSON("/api/files/rename-info?path=" + encodeURIComponent(r.path))
     .then((data) => {
-      if (!data || !data.ok) throw new Error((data && data.error) || "Could not resolve the path.");
-      const local = data.local_folder || "";
-      const server = data.folder || "";
-      status.hidden = true;
-      if (local && local !== server) addPath("Local path", local);
-      if (server) addPath(local && local !== server ? "JFTools path" : "Folder path", server);
-      if (!local && !server) {
-        status.hidden = false;
-        status.textContent = "No folder path available.";
-        status.classList.add("error");
-        return;
-      }
-      if (!data.mapped) {
-        list.appendChild(el("p", {
-          class: "path-dialog-warn",
-          text: "No Media path mapping matched — this is the path Jellyfin reported.",
-        }));
-      }
+      if (!box.isConnected || !data || !data.ok) return;
+      const subs = data.subtitles || [];
+      if (!subs.length) return;
+      info.hidden = false;
+      const count = subs.length;
+      info.appendChild(el("div", {
+        text: count + " external subtitle file" + (count === 1 ? "" : "s") +
+          " will be renamed with it, keeping " + (count === 1 ? "its" : "their") +
+          " language tag" + (count === 1 ? "" : "s") + ":",
+      }));
+      const list = el("ul", { class: "rename-info-list" });
+      subs.forEach((sub) => list.appendChild(el("li", { text: sub.file })));
+      info.appendChild(list);
     })
-    .catch((err) => {
-      status.textContent = "Could not resolve the path: " + err.message;
-      status.classList.add("error");
-    });
+    .catch(() => {});
 }
 
 // Remux a row's video into a fresh MKV. The server copies every stream into a

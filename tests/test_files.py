@@ -16,6 +16,8 @@ from app.files import (
     mkdir_entry,
     move_entry,
     rename_entry,
+    rename_info_entry,
+    rename_media_entry,
 )
 
 
@@ -177,6 +179,88 @@ def test_rename_invalid_name(mgmt_env):
 def test_rename_collision(mgmt_env):
     src = str(mgmt_env / "Movies" / "notes.txt")
     assert rename_entry(src, "A (2020).mkv", browser_roots())["ok"] is False
+
+
+def test_rename_media_renames_external_subtitles(mgmt_env):
+    movies = mgmt_env / "Movies"
+    src = movies / "A (2020).mkv"
+    (movies / "A (2020).en.srt").write_text("english", encoding="utf-8")
+    (movies / "A (2020).sv.forced.srt").write_text("swedish", encoding="utf-8")
+
+    result = rename_media_entry(str(src), "B (2021).mkv", browser_roots())
+
+    assert result["ok"] is True
+    assert (movies / "B (2021).mkv").exists()
+    assert (movies / "B (2021).en.srt").read_text(encoding="utf-8") == "english"
+    assert (movies / "B (2021).sv.forced.srt").read_text(encoding="utf-8") == "swedish"
+    assert not (movies / "A (2020).en.srt").exists()
+    assert result["subtitles"] == [
+        {"from": "A (2020).en.srt", "to": "B (2021).en.srt"},
+        {"from": "A (2020).sv.forced.srt", "to": "B (2021).sv.forced.srt"},
+    ]
+
+
+def test_rename_media_keeps_the_old_extension_when_omitted(mgmt_env):
+    src = mgmt_env / "Movies" / "A (2020).mkv"
+    result = rename_media_entry(str(src), "B (2021)", browser_roots())
+    assert result["ok"] is True
+    assert (mgmt_env / "Movies" / "B (2021).mkv").exists()
+
+
+def test_rename_media_collision_leaves_everything_untouched(mgmt_env):
+    movies = mgmt_env / "Movies"
+    src = movies / "A (2020).mkv"
+    (movies / "A (2020).en.srt").write_text("old", encoding="utf-8")
+    (movies / "B (2021).en.srt").write_text("existing", encoding="utf-8")
+
+    result = rename_media_entry(str(src), "B (2021).mkv", browser_roots())
+
+    assert result["ok"] is False
+    assert (movies / "A (2020).mkv").exists()
+    assert (movies / "A (2020).en.srt").exists()
+    assert (movies / "B (2021).en.srt").read_text(encoding="utf-8") == "existing"
+
+
+def test_rename_info_lists_sidecar_suffixes(mgmt_env):
+    movies = mgmt_env / "Movies"
+    src = movies / "A (2020).mkv"
+    (movies / "A (2020).en.srt").write_text("english", encoding="utf-8")
+    (movies / "A (2020).sv.forced.srt").write_text("swedish", encoding="utf-8")
+
+    info = rename_info_entry(str(src), browser_roots())
+
+    assert info["ok"] is True
+    assert info["ext"] == ".mkv"
+    assert [s["file"] for s in info["subtitles"]] == [
+        "A (2020).en.srt",
+        "A (2020).sv.forced.srt",
+    ]
+    assert [s["suffix"] for s in info["subtitles"]] == [".en.srt", ".sv.forced.srt"]
+
+
+async def test_rename_route_renames_media_and_sidecars(mgmt_env):
+    from app.files import api_files_rename
+
+    movies = mgmt_env / "Movies"
+    src = movies / "A (2020).mkv"
+    (movies / "A (2020).en.srt").write_text("english", encoding="utf-8")
+
+    resp = await api_files_rename(
+        path=str(src),
+        name="B (2021).mkv",
+        item_id="",
+        user="tester",
+        x_jftools="1",
+    )
+    data = _json(resp)
+
+    assert data["ok"] is True
+    assert data["file"] == "B (2021).mkv"
+    assert data["subtitles"] == [
+        {"from": "A (2020).en.srt", "to": "B (2021).en.srt"}
+    ]
+    assert (movies / "B (2021).mkv").exists()
+    assert (movies / "B (2021).en.srt").exists()
 
 
 def test_move_file(mgmt_env):
