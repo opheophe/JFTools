@@ -77,7 +77,11 @@ function plAudioHlsIndex() {
   // Leave Jellyfin's own default alone until the viewer picks a language.
   if (!plAudioTouched) return null;
   const track = plAudioTracks[plAudioCurrent];
-  const index = track && Number(track.index);
+  // Jellyfin addresses audio by its own MediaStream index, which can drift from
+  // ffprobe's absolute index; the server maps it and sends it as jf_index.
+  const raw = track && (track.jf_index === null || track.jf_index === undefined
+    ? track.index : track.jf_index);
+  const index = raw === null || raw === undefined ? null : Number(raw);
   return isFinite(index) ? index : null;
 }
 
@@ -137,7 +141,7 @@ async function plSwitchAudio(value) {
     if (plHlsStarting) return;
     const at = plVideo.currentTime || 0;
     plSetStatus("Switching to " + plAudioLabel(track, index) + "…", "warn");
-    const ok = await plStartHls(at, track.index);
+    const ok = await plStartHls(at, plAudioHlsIndex());
     if (!ok) plSetStatus("Could not switch the audio track.", "error");
     return;
   }
@@ -348,6 +352,10 @@ async function plStartHls(startSeconds, audioIndex) {
         lowLatencyMode: false,
         backBufferLength: 120,
         maxBufferLength: 60,
+        // Jellyfin starts the transcode at 0; hls.js restores the position by
+        // seeking here. (StartTimeTicks on the URL would be copied into every
+        // segment request, which Jellyfin rejects.)
+        startPosition: startSeconds > 0 ? startSeconds : -1,
         manifestLoadingTimeOut: 20000,
         levelLoadingTimeOut: 20000,
         fragLoadingTimeOut: 60000,
@@ -372,6 +380,9 @@ async function plStartHls(startSeconds, audioIndex) {
       // Safari and iOS play HLS natively.
       const restore = () => {
         plVideo.removeEventListener("loadedmetadata", restore);
+        if (startSeconds > 0) {
+          try { plVideo.currentTime = startSeconds; } catch (err) { /* ignore */ }
+        }
         plApplyModes(plCurrent);
         plTryPlay();
       };

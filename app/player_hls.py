@@ -109,29 +109,58 @@ def _strip_api_key(url: str) -> str:
     )
 
 
-def _with_stream_params(url: str, start_ticks: int, audio_index: int | None) -> str:
-    """Make an HLS URL carry the requested start position and audio stream.
+def _with_audio_index(url: str, audio_index: int | None) -> str:
+    """Put the chosen audio stream on an HLS URL.
 
-    Jellyfin can omit ``StartTimeTicks`` and ``AudioStreamIndex`` from the
-    ``TranscodingUrl`` its PlaybackInfo returns; when they are missing the
-    transcode starts at 0 on the file's default audio, so the player's
-    audio-track switch would silently reset the position and ignore the chosen
-    language. The master playlist endpoint honours both parameters, so set them
-    here explicitly.
+    Jellyfin ignores ``AudioStreamIndex`` in the PlaybackInfo request and always
+    transcodes the file's default audio; the value only takes effect on the
+    master playlist URL. ``StartTimeTicks`` must *not* be added the same way —
+    Jellyfin copies it into every segment URL, where it is rejected with 400 —
+    so the position is restored client-side instead.
     """
+    if audio_index is None:
+        return url
     parts = urllib.parse.urlsplit(url)
     query = [
         (k, v)
         for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-        if k not in ("StartTimeTicks", "AudioStreamIndex")
+        if k != "AudioStreamIndex"
     ]
-    if start_ticks > 0:
-        query.append(("StartTimeTicks", str(start_ticks)))
-    if audio_index is not None:
-        query.append(("AudioStreamIndex", str(audio_index)))
+    query.append(("AudioStreamIndex", str(audio_index)))
     return urllib.parse.urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), parts.fragment)
     )
+
+
+async def _jellyfin_audio_indices(path: str) -> list[int] | None:
+    """The Jellyfin MediaStream ``Index`` of each audio stream, in container order.
+
+    Jellyfin's ``AudioStreamIndex`` refers to its own MediaStream ``Index``,
+    which is *not* ffprobe's absolute container index: external subtitles and
+    other streams Jellyfin keeps renumber the streams, so an MKV whose audio
+    sits at ffprobe indices 1 and 2 can be 2 and 3 in Jellyfin. The N-th entry
+    here matches the N-th audio stream ffprobe reports (``_audio_tracks``'
+    ``ordinal``), which is the stable way to address one stream.
+    """
+    row = _jellyfin_item(path)
+    if not row or not row.get("id"):
+        return None
+    from .media import _any_user
+
+    client = get_client()
+    try:
+        user_id = await _any_user(client)
+        if not user_id:
+            return None
+        item = await client.get_item(user_id, row["id"])
+    except JellyfinError:
+        return None
+    source = (item.get("MediaSources") or [{}])[0]
+    return [
+        int(s["Index"])
+        for s in source.get("MediaStreams") or []
+        if s.get("Type") == "Audio"
+    ]
 
 
 def _encode_asset(url: str) -> str:
@@ -230,7 +259,7 @@ async def _start_hls_session(
     start_ticks = max(0, int(float(start_seconds or 0) * 10_000_000))
     data = await client.get_playback_info(
         row["id"], user_id, HLS_DEVICE_PROFILE,
-        start_ticks=start_ticks, audio_stream_index=audio_index,
+        start_ticks=0, audio_stream_index=audio_index,
     )
     sources = data.get("MediaSources") or []
     source = next(
@@ -261,9 +290,9 @@ async def _start_hls_session(
         }
         url = f"/Videos/{row['id']}/master.m3u8?{urllib.parse.urlencode(params)}"
 
-    # Carry the start position and chosen audio stream on the master playlist
-    # URL itself, whatever Jellyfin put in the TranscodingUrl.
-    url = _with_stream_params(url, start_ticks, audio_index)
+    # Jellyfin ignores AudioStreamIndex in the PlaybackInfo request; it only
+    # honours it on the master playlist URL, so carry the chosen stream there.
+    url = _with_audio_index(url, audio_index)
 
     absolute = _absolute_jellyfin(url)
     token = secrets.token_urlsafe(24)

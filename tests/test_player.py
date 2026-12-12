@@ -642,9 +642,13 @@ class _FakeJellyfin:
         self.audio_indices = []
         self.reports = []
         self.stopped = []
+        self.item = {}
 
     def auth_headers(self):
         return {"X-Emby-Token": "sekret"}
+
+    async def get_item(self, user_id, item_id, fields=""):
+        return self.item
 
     async def get_playback_info(
         self, item_id, user_id, device_profile, start_ticks=0,
@@ -707,14 +711,17 @@ async def test_start_hls_session_uses_the_transcoding_url(monkeypatch):
 
         session = player._hls_sessions[token]
         assert session["url"].startswith("http://jf:8096/Videos/abc123/master.m3u8?")
-        assert "StartTimeTicks=125000000" in session["url"]
+        # The position is restored client-side, so StartTimeTicks must not be
+        # added to the URL (Jellyfin would copy it into every segment request,
+        # which it rejects with 400).
+        assert "StartTimeTicks" not in session["url"]
         assert session["item_id"] == "abc123"
         assert session["media_source_id"] == "source1"
 
         # The device profile asks for HLS H.264/AAC, not the original file.
         item_id, user_id, profile, ticks = fake.profile_request
         assert (item_id, user_id) == ("abc123", "user1")
-        assert ticks == 125_000_000
+        assert ticks == 0
         assert profile["TranscodingProfiles"][0]["Protocol"] == "hls"
         assert profile["DirectPlayProfiles"] == []
 
@@ -787,6 +794,24 @@ async def test_start_hls_session_stops_a_previous_session_for_the_file(monkeypat
         player._hls_sessions.pop(data["token"], None)
     finally:
         player._hls_sessions.pop("oldtoken", None)
+
+
+async def test_jellyfin_audio_indices_maps_by_ordinal(monkeypatch):
+    fake = _hls_prereqs(monkeypatch, {})
+    fake.item = {
+        "MediaSources": [
+            {
+                "MediaStreams": [
+                    {"Index": 0, "Type": "Subtitle"},
+                    {"Index": 1, "Type": "Video"},
+                    {"Index": 2, "Type": "Audio"},
+                    {"Index": 3, "Type": "Audio"},
+                ]
+            }
+        ]
+    }
+    indices = await player._jellyfin_audio_indices("/Media/Movie.mkv")
+    assert indices == [2, 3]
 
 
 async def test_start_hls_session_needs_a_library_item(monkeypatch):

@@ -57,6 +57,7 @@ from .player_hls import (
     _fetch_hls_text,
     _hls_available,
     _hls_sessions,
+    _jellyfin_audio_indices,
     _jellyfin_item,
     _jellyfin_parts,
     _normalize_jellyfin,
@@ -247,10 +248,16 @@ async def player_tracks(user: str = Depends(require_login), path: str = Query(""
     # Every audio stream, for the language selector. Probe these before
     # _audio_info so the first stream's summary comes from the same ffprobe run.
     streams = await asyncio.to_thread(_audio_tracks, local)
+    # Jellyfin's AudioStreamIndex uses its own MediaStream indices, which drift
+    # from ffprobe's when external subtitles or other streams shift them; map
+    # each ffprobe audio stream to Jellyfin's index by ordinal for HLS switching.
+    jf_indices = await _jellyfin_audio_indices(path)
     audio_list: list[dict] = []
     for ordinal, stream in enumerate(streams or []):
+        jf_index = jf_indices[ordinal] if jf_indices and ordinal < len(jf_indices) else None
         audio_list.append({
             "index": stream.get("index"),
+            "jf_index": jf_index,
             "ordinal": ordinal,
             "lang": stream.get("lang") or "",
             "code": stream.get("code") or "",
