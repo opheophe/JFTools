@@ -263,6 +263,44 @@ async def test_rename_route_renames_media_and_sidecars(mgmt_env):
     assert (movies / "B (2021).en.srt").exists()
 
 
+async def test_rename_route_syncs_the_old_and_new_path(mgmt_env, monkeypatch):
+    import app.jellyfin_id as jid
+    from app.files import api_files_rename
+
+    src = mgmt_env / "Movies" / "A (2020).mkv"
+
+    monkeypatch.setattr(jid, "_state", {
+        "rows": [{"id": "abc", "path": str(src), "file": "A (2020).mkv"}],
+        "marks": set(),
+        "favorites": {},
+        "last_sync": None,
+    })
+    monkeypatch.setattr(jid, "_save_state", lambda: None)
+    monkeypatch.setattr("app.files._move_scan_entry", lambda *a, **k: None)
+
+    calls = {}
+    async def fake_sync(path, item_id="", old_path=""):
+        calls["path"] = path
+        calls["item_id"] = item_id
+        calls["old_path"] = old_path
+
+    monkeypatch.setattr("app.media.sync_path", fake_sync)
+
+    resp = await api_files_rename(
+        path=str(src),
+        name="B (2021).mkv",
+        item_id="",
+        user="tester",
+        x_jftools="1",
+    )
+    data = _json(resp)
+
+    assert data["ok"] is True
+    assert calls["path"].endswith("B (2021).mkv")
+    assert calls["item_id"] == "abc"
+    assert calls["old_path"] == str(src)
+
+
 def test_move_file(mgmt_env):
     src = str(mgmt_env / "Movies" / "notes.txt")
     result = move_entry(src, str(mgmt_env / "docs"), browser_roots())

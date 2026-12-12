@@ -370,9 +370,16 @@ class JellyfinClient:
         """Start a full library scan (all libraries)."""
         await self._post("/Library/Refresh")
 
-    async def scan_paths(self, locations: list[str]) -> None:
-        """Scan specific folder paths (targeted per-library scan)."""
+    async def scan_paths(self, locations: list[str], deleted: list[str] | None = None) -> None:
+        """Scan specific folder/file paths (targeted per-library scan).
+
+        ``locations`` are reported as modified (a new or changed file);
+        ``deleted`` as removed, so Jellyfin drops the item for a file that was
+        renamed or deleted elsewhere.
+        """
         updates = [{"Path": loc, "UpdateType": "Modified"} for loc in locations]
+        for loc in deleted or []:
+            updates.append({"Path": loc, "UpdateType": "Deleted"})
         await self._post("/Library/Media/Updated", json={"Updates": updates})
 
     async def refresh_item(self, item_id: str) -> None:

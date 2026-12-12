@@ -431,7 +431,7 @@ async def internal_remux(
 
         from .media import sync_path
 
-        jellyfin = await sync_path(new_path, row.get("id") or "")
+        jellyfin = await sync_path(new_path, row.get("id") or "", old_path=path if renamed else "")
         if jellyfin:
             log("Search", "WARN", f"Jellyfin sync after remux failed: {jellyfin}")
 

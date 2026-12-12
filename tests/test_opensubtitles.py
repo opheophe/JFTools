@@ -1028,7 +1028,7 @@ class FakeJFClient:
     def __init__(self):
         self.paths = []
 
-    async def scan_paths(self, locations):
+    async def scan_paths(self, locations, deleted=None):
         self.paths.append(list(locations))
 
 

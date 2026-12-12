@@ -643,7 +643,7 @@ async def api_files_rename(
             pass
         from .media import sync_path
 
-        jellyfin = await sync_path(new_path, item_id)
+        jellyfin = await sync_path(new_path, item_id, old_path=path)
         if jellyfin:
             log("Files", "WARN", f"Jellyfin sync after rename failed: {jellyfin}")
 

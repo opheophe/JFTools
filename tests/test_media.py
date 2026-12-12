@@ -108,10 +108,13 @@ def test_item_details_episode_numbering():
 class _FakeJellyfin:
     def __init__(self):
         self.scans = []
+        self.deleted = []
         self.refreshed = []
 
-    async def scan_paths(self, paths):
+    async def scan_paths(self, paths, deleted=None):
         self.scans.append(paths)
+        if deleted:
+            self.deleted.append(deleted)
 
     async def refresh_item(self, item_id):
         self.refreshed.append(item_id)
@@ -128,6 +131,21 @@ async def test_sync_path_scans_and_refreshes_the_cached_item(monkeypatch):
 
     assert error is None
     assert fake.scans == [["/Media/Movie.mkv"]]
+    assert fake.deleted == []
+    assert fake.refreshed == ["i1"]
+
+
+async def test_sync_path_reports_a_renamed_path_as_deleted(monkeypatch):
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    error = await media.sync_path(
+        "/Media/Movie (2021).mkv", "i1", old_path="/Media/Movie (2020).mkv"
+    )
+
+    assert error is None
+    assert fake.scans == [["/Media/Movie (2021).mkv"]]
+    assert fake.deleted == [["/Media/Movie (2020).mkv"]]
     assert fake.refreshed == ["i1"]
 
 
@@ -143,7 +161,7 @@ async def test_sync_path_accepts_an_explicit_item_id(monkeypatch):
 
 async def test_sync_path_reports_either_failure(monkeypatch):
     class Offline(_FakeJellyfin):
-        async def scan_paths(self, paths):
+        async def scan_paths(self, paths, deleted=None):
             raise media.JellyfinError("scan offline")
 
         async def refresh_item(self, item_id):

@@ -107,6 +107,26 @@ async def test_scan_paths_sends_updates():
     }
 
 
+async def test_scan_paths_marks_deleted_paths():
+    import json
+
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    client = JellyfinClient("http://x:8096", "key", transport=httpx.MockTransport(handler))
+    await client.scan_paths(["/Filmer/Movie (2021).mkv"], deleted=["/Filmer/Movie (2020).mkv"])
+
+    assert seen["body"] == {
+        "Updates": [
+            {"Path": "/Filmer/Movie (2021).mkv", "UpdateType": "Modified"},
+            {"Path": "/Filmer/Movie (2020).mkv", "UpdateType": "Deleted"},
+        ]
+    }
+
+
 async def test_refresh_item_posts_item_refresh():
     seen = {}
 

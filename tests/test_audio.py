@@ -330,7 +330,7 @@ def audio_env(tmp_path, monkeypatch):
     monkeypatch.setattr(sub, "_save_state", lambda: None)
 
     class OfflineClient:
-        async def scan_paths(self, paths):
+        async def scan_paths(self, paths, deleted=None):
             raise jc.JellyfinError("offline")
 
     monkeypatch.setattr(jc, "get_client", lambda: OfflineClient())

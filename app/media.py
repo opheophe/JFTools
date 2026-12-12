@@ -145,12 +145,14 @@ def _item_details(it: dict) -> dict:
     }
 
 
-async def sync_path(path: str, item_id: str = "") -> str | None:
+async def sync_path(path: str, item_id: str = "", old_path: str = "") -> str | None:
     """Tell Jellyfin a library file changed and re-probe its item.
 
     The path update makes Jellyfin notice added or removed sidecar subtitles;
     the item refresh re-reads the media streams without waiting for a library
-    scan. Both calls are queued by Jellyfin, so this returns once they are
+    scan. ``old_path`` reports a file that was renamed: Jellyfin is told the old
+    path disappeared as well as the new path appearing, otherwise it keeps both
+    items. Both calls are queued by Jellyfin, so this returns once they are
     accepted. Returns an error summary, or ``None`` when both succeeded.
     """
     from .jellyfin.client import JellyfinError, get_client
@@ -159,7 +161,8 @@ async def sync_path(path: str, item_id: str = "") -> str | None:
     client = get_client()
     errors: list[str] = []
     try:
-        await client.scan_paths([path])
+        deleted = [old_path] if old_path and old_path != path else None
+        await client.scan_paths([path], deleted=deleted)
     except JellyfinError as exc:
         errors.append(str(exc))
 
