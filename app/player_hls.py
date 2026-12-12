@@ -168,8 +168,15 @@ def _prune_hls_sessions() -> None:
             _hls_sessions.pop(token, None)
 
 
-async def _start_hls_session(path: str, start_seconds: float = 0.0) -> dict:
-    """Ask Jellyfin for an HLS stream of this file and remember the session."""
+async def _start_hls_session(
+    path: str, start_seconds: float = 0.0, audio_index: int | None = None
+) -> dict:
+    """Ask Jellyfin for an HLS stream of this file and remember the session.
+
+    ``audio_index`` is the absolute ffprobe stream index to transcode; Jellyfin
+    uses the same index for its own ``MediaStreams`` entries. ``None`` lets it
+    pick the file's default track.
+    """
     row = _jellyfin_item(path)
     if not row:
         raise JellyfinError("This file is not in Jellyfin's Movie Match list.")
@@ -185,7 +192,8 @@ async def _start_hls_session(path: str, start_seconds: float = 0.0) -> dict:
 
     start_ticks = max(0, int(float(start_seconds or 0) * 10_000_000))
     data = await client.get_playback_info(
-        row["id"], user_id, HLS_DEVICE_PROFILE, start_ticks=start_ticks
+        row["id"], user_id, HLS_DEVICE_PROFILE,
+        start_ticks=start_ticks, audio_stream_index=audio_index,
     )
     sources = data.get("MediaSources") or []
     source = next(
@@ -215,6 +223,8 @@ async def _start_hls_session(path: str, start_seconds: float = 0.0) -> dict:
             "MaxAudioChannels": "2",
             "StartTimeTicks": str(start_ticks),
         }
+        if audio_index is not None:
+            params["AudioStreamIndex"] = str(audio_index)
         url = f"/Videos/{row['id']}/master.m3u8?{urllib.parse.urlencode(params)}"
 
     absolute = _absolute_jellyfin(url)
@@ -226,6 +236,7 @@ async def _start_hls_session(path: str, start_seconds: float = 0.0) -> dict:
         "item_id": row["id"],
         "media_source_id": media_source,
         "play_session_id": play_session,
+        "audio_index": audio_index,
         "url": absolute,
     }
 
@@ -263,6 +274,7 @@ async def player_hls_start(
     user: str = Depends(require_login),
     path: str = Query(""),
     start: float = Query(0.0),
+    audio_index: int = Query(-1),
 ):
     """Start a Jellyfin HLS transcode for a file the browser cannot play."""
     path = (path or "").strip()
@@ -278,7 +290,10 @@ async def player_hls_start(
             status_code=404,
         )
     try:
-        data = await _start_hls_session(path, max(0.0, float(start or 0.0)))
+        data = await _start_hls_session(
+            path, max(0.0, float(start or 0.0)),
+            audio_index if audio_index >= 0 else None,
+        )
     except JellyfinError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     except Exception as exc:  # noqa: BLE001

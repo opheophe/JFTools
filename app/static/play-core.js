@@ -15,6 +15,8 @@ const plAudio = document.getElementById("pl-audio");
 const plFile = document.getElementById("pl-file");
 const plStatus = document.getElementById("pl-status");
 const plTime = document.getElementById("pl-time");
+const plAudioField = document.getElementById("pl-audio-field");
+const plAudioSel = document.getElementById("pl-audio-sel");
 const plSubs = document.getElementById("pl-subs");
 const plRate = document.getElementById("pl-rate");
 const plGoto = document.getElementById("pl-goto");
@@ -27,6 +29,11 @@ const PL_AUTOPLAY_MSG = "Autoplay was blocked — press ▶ to start.";
 let plTracks = [];      // track descriptors from /api/player/tracks
 let plTrackEls = [];    // matching <track> elements
 let plCurrent = -1;     // selected track index, -1 for off
+let plAudioTracks = []; // audio descriptors from /api/player/tracks
+let plAudioCurrent = 0; // selected audio track (zero-based ordinal)
+let plAudioTouched = false; // the viewer picked an audio track themselves
+let plAudioFirstBroken = false; // the first stream cannot play natively
+let plAudioSwitching = false;
 let plPrepared = false; // streaming the remuxed copy?
 let plCompanion = false; // playing the video muted + the converted audio track?
 let plPreparePoll = null;
@@ -58,6 +65,124 @@ function plEl(tag, props) {
 }
 
 function plEnc(s) { return encodeURIComponent(s || ""); }
+
+// ---- audio tracks ------------------------------------------------------------
+
+function plAudioLabel(track, index) {
+  const name = (track && (track.name || track.lang)) || ("Audio " + (index + 1));
+  return String(name).replace(/\s*\*$/, "");
+}
+
+function plAudioHlsIndex() {
+  // Leave Jellyfin's own default alone until the viewer picks a language.
+  if (!plAudioTouched) return null;
+  const track = plAudioTracks[plAudioCurrent];
+  const index = track && Number(track.index);
+  return isFinite(index) ? index : null;
+}
+
+function plSetAudioBusy(busy) {
+  if (!plAudioSel) return;
+  plAudioSel.disabled = !!busy || plAudioTracks.length < 2;
+}
+
+function plBuildAudioSelect(list) {
+  plAudioTracks = (list || []).slice();
+  if (!plAudioSel || !plAudioField) return;
+  plAudioSel.innerHTML = "";
+  if (!plAudioTracks.length) {
+    plAudioField.hidden = true;
+    plAudioCurrent = 0;
+    return;
+  }
+  plAudioTracks.forEach((track, index) => {
+    plAudioSel.appendChild(plEl("option", {
+      value: String(index),
+      text: plAudioLabel(track, index),
+    }));
+  });
+  const fallback = Math.max(0, plAudioTracks.findIndex((t) => t.default));
+  if (!plAudioTouched || plAudioCurrent >= plAudioTracks.length) {
+    plAudioCurrent = fallback;
+  }
+  plAudioSel.value = String(plAudioCurrent);
+  plAudioField.hidden = plAudioTracks.length < 2;
+  plSetAudioBusy(false);
+}
+
+// Can the browser play this stream through the video element itself? Only the
+// default/first stream can; browsers expose no API to select another one. If
+// the first track is DTS/TrueHD (or already known to be silent) it needs the
+// companion audio conversion too.
+function plAudioNeedsCompanion(index) {
+  const track = plAudioTracks[index];
+  if (!track) return false;
+  if (index !== 0) return true;
+  if (plPrepared) return false; // the browser copy carries AAC audio
+  if (plAudioFirstBroken) return true;
+  return !!track.copy_reason || plUnsupportedAc3(track);
+}
+
+async function plSwitchAudio(value) {
+  const index = Number(value);
+  const track = plAudioTracks[index];
+  if (!track || plAudioSwitching) return;
+  plAudioTouched = true;
+  plAudioCurrent = index;
+  if (plAudioSel) plAudioSel.value = String(index);
+  plCopyWhy = track.copy_reason || "";
+  if (plUnsupportedAc3(track)) plCopyWhy = plCopyWhy || "AC-3 audio";
+
+  if (plHlsToken) {
+    if (plHlsStarting) return;
+    const at = plVideo.currentTime || 0;
+    plSetStatus("Switching to " + plAudioLabel(track, index) + "…", "warn");
+    const ok = await plStartHls(at, track.index);
+    if (!ok) plSetStatus("Could not switch the audio track.", "error");
+    return;
+  }
+
+  if (plAudioNeedsCompanion(index)) {
+    await plEnsureCompanion(index);
+    return;
+  }
+
+  // The first stream is browser-playable: just use the video's own audio.
+  plStopCompanion();
+  plCopyWhy = "";
+  plVideo.muted = false;
+  plIdleStatus();
+}
+
+async function plEnsureCompanion(index) {
+  if (plAudioSwitching) return;
+  plAudioSwitching = true;
+  plSetAudioBusy(true);
+  try {
+    const res = await fetch(
+      "/api/player/prepare?path=" + plEnc(PL.path) +
+      "&kind=audio&stream=" + encodeURIComponent(index)
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      plSetStatus(data.error || "Could not switch the audio track.", "error");
+      plSetAudioBusy(false);
+      return;
+    }
+    if (data.status === "done") {
+      plStartCompanion(index);
+      plSetAudioBusy(false);
+      return;
+    }
+    plSetStatus(plCopyProgress("Converting the selected audio track…"), "warn");
+    plPollPrepare(index);
+  } catch (err) {
+    plSetStatus("Could not switch the audio track: " + err, "error");
+    plSetAudioBusy(false);
+  } finally {
+    plAudioSwitching = false;
+  }
+}
 
 // Tell the embedding page (the Subfind dialog) which subtitle track is showing
 // so its Sync and Delete buttons act on the right file. Does nothing when this
@@ -189,7 +314,7 @@ function plOnHlsError(data) {
   plHlsFatal("This browser could not play the Jellyfin stream.");
 }
 
-async function plStartHls(startSeconds) {
+async function plStartHls(startSeconds, audioIndex) {
   if (plDead || plHlsStarting) return false;
   plHlsStarting = true;
   plStopHls();
@@ -199,11 +324,14 @@ async function plStartHls(startSeconds) {
   plPrepare.hidden = true;
   plPrepare.disabled = false;
   plDead = false;
+  plVideo.muted = false;
   plSetStatus("Starting the Jellyfin stream…", "warn");
   try {
+    const audioParam = (audioIndex === null || audioIndex === undefined)
+      ? "" : "&audio_index=" + encodeURIComponent(audioIndex);
     const res = await fetch(
       "/api/player/hls/start?path=" + plEnc(PL.path) +
-      "&start=" + encodeURIComponent(startSeconds || 0)
+      "&start=" + encodeURIComponent(startSeconds || 0) + audioParam
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
@@ -304,7 +432,7 @@ async function plStartSource(data) {
     }
     const wantsHls = data.hls_available && (!plDirectPlayable(data) || !!data.copy_reason);
     if (wantsHls) {
-      const ok = await plStartHls(0);
+      const ok = await plStartHls(0, plAudioHlsIndex());
       if (ok) return;
     }
     plPlayTries = 0;
@@ -422,6 +550,19 @@ function plBuildTrackSelect(list) {
   });
 }
 
+// MP4/MOV files can carry their own in-band subtitle tracks, which the browser
+// reports through ``video.textTracks`` even though we never added them. They
+// are separate from our <track> elements, so "Off" used to leave the browser's
+// own subtitle renderer running. Disable anything that is not one of ours.
+function plDisableForeignTracks() {
+  const own = new Set(plTrackEls.map((node) => node.track).filter(Boolean));
+  for (const textTrack of Array.from(plVideo.textTracks || [])) {
+    if (!own.has(textTrack) && textTrack.mode !== "disabled") {
+      try { textTrack.mode = "disabled"; } catch (err) { /* ignore */ }
+    }
+  }
+}
+
 function plApplyModes(index) {
   plTrackEls.forEach((node, i) => {
     const textTrack = node.track;
@@ -430,6 +571,7 @@ function plApplyModes(index) {
     // just doesn't draw them, and plRenderCues does.
     textTrack.mode = (i === index && plTracks[i] && plTracks[i].playable) ? "hidden" : "disabled";
   });
+  plDisableForeignTracks();
   plCurrent = index;
   plSubs.value = index >= 0 ? String(index) : "";
   plRenderCues();
@@ -443,8 +585,15 @@ function plApplyModes(index) {
   });
 }
 
-// The browser's own caption menu can turn a track on behind our back; follow it.
+// The browser's own caption menu can turn a track on behind our back; follow it
+// for our own tracks and switch off any in-band track it turned on instead.
 function plOnTracksChange() {
+  const own = new Set(plTrackEls.map((node) => node.track).filter(Boolean));
+  for (const textTrack of Array.from(plVideo.textTracks || [])) {
+    if (!own.has(textTrack) && textTrack.mode === "showing") {
+      try { textTrack.mode = "disabled"; } catch (err) { /* ignore */ }
+    }
+  }
   const showing = plTrackEls.findIndex((n) => n.track && n.track.mode === "showing");
   if (showing >= 0 && showing !== plCurrent) {
     plCurrent = showing;
@@ -528,6 +677,7 @@ async function plLoadTracks() {
       return null;
     }
     plBuildTrackSelect(data.tracks || []);
+    plBuildAudioSelect(data.audio_tracks || []);
     plHlsAvailable = !!data.hls_available;
     plKnownDuration = Number(data.duration) || 0;
     return data;

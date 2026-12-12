@@ -193,6 +193,7 @@
 }
 .play-time { font-variant-numeric: tabular-nums; font-size: 0.85rem; margin-right: 0.25rem; }
 .play-field { display: flex; align-items: center; gap: 0.35rem; margin: 0; font-weight: 600; font-size: 0.8rem; white-space: nowrap; }
+.play-field[hidden] { display: none; }
 .play-btn { padding: 0.25rem 0.55rem; font-size: 0.8rem; }
 .play-input {
   font: inherit; font-size: 0.8rem; color: var(--text); background: var(--inset);
@@ -200,6 +201,7 @@
   width: auto; margin: 0;
 }
 .play-subs { max-width: 22rem; }
+.play-audio-sel { max-width: 18rem; }
 .play-prepare { margin-left: auto; color: var(--warn); border-color: var(--warn-border); }
 
 /* About page */

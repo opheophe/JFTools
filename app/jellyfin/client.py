@@ -298,12 +298,14 @@ class JellyfinClient:
         user_id: str,
         device_profile: dict,
         start_ticks: int = 0,
+        audio_stream_index: int | None = None,
     ) -> dict:
         """Ask Jellyfin how it would play an item for this client profile.
 
         The response's ``MediaSources[0].TranscodingUrl`` is the HLS stream the
         web client itself would use; ``PlaySessionId`` names the transcode job
-        that should be stopped when playback ends.
+        that should be stopped when playback ends. ``audio_stream_index`` asks
+        for one specific embedded audio track instead of the default one.
         """
         body = {
             "UserId": user_id,
@@ -314,6 +316,8 @@ class JellyfinClient:
             "AllowAudioStreamCopy": True,
             "DeviceProfile": device_profile,
         }
+        if audio_stream_index is not None:
+            body["AudioStreamIndex"] = int(audio_stream_index)
         return await self._post(
             f"/Items/{item_id}/PlaybackInfo",
             json=body,

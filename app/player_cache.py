@@ -42,9 +42,16 @@ def _cache_file(path: str, local: str) -> Path:
     return _play_cache_dir() / f"{key}.mp4"
 
 
-def _companion_file(path: str, local: str) -> Path:
-    """The cached audio-only conversion for ``path`` (same key as the copy)."""
-    return _cache_file(path, local).with_suffix(".m4a")
+def _companion_file(path: str, local: str, stream: int = 0) -> Path:
+    """The cached audio-only conversion for one audio stream of ``path``.
+
+    Stream 0 keeps the original ``<key>.m4a`` name; the other tracks get
+    ``<key>.a1.m4a`` and so on, so switching languages reuses each conversion.
+    """
+    base = _cache_file(path, local).with_suffix("")
+    if int(stream or 0) <= 0:
+        return base.with_suffix(".m4a")
+    return base.with_name(f"{base.name}.a{int(stream)}.m4a")
 
 
 def _prepared_file(path: str) -> str | None:
@@ -56,12 +63,12 @@ def _prepared_file(path: str) -> str | None:
     return str(dest) if dest.is_file() else None
 
 
-def _prepared_audio(path: str) -> str | None:
-    """The cached audio-only conversion for ``path``, if one exists."""
+def _prepared_audio(path: str, stream: int = 0) -> str | None:
+    """The cached audio-only conversion for one audio stream, if one exists."""
     local = _local_video(path)
     if not local:
         return None
-    dest = _companion_file(path, local)
+    dest = _companion_file(path, local, stream)
     return str(dest) if dest.is_file() else None
 
 
@@ -170,15 +177,23 @@ def _run_ffmpeg_with_progress(cmd: list[str], duration: float) -> tuple[int, str
     return code, tail
 
 
-async def _run_prepare(ffmpeg: str, path: str, local: str, kind: str) -> None:
+async def _run_prepare(
+    ffmpeg: str, path: str, local: str, kind: str, stream: int = 0
+) -> None:
     """Prepare a playback aid, then swap it into the cache.
 
     ``kind`` is ``"audio"`` (a fast audio-only AAC conversion the player pairs
     with the original video when its audio cannot be decoded) or ``"copy"`` (a
     full remux into a browser-friendly MP4, for files whose video itself will
-    not play).
+    not play). ``stream`` is the zero-based audio ordinal converted for
+    ``kind="audio"``, so each language can be cached separately.
     """
-    dest = _cache_file(path, local) if kind == "copy" else _companion_file(path, local)
+    stream = max(0, int(stream or 0))
+    dest = (
+        _cache_file(path, local)
+        if kind == "copy"
+        else _companion_file(path, local, stream)
+    )
     tmp = dest.with_name(f"{dest.stem}.part{dest.suffix}")
     what = "browser copy" if kind == "copy" else "audio conversion"
     try:
@@ -191,7 +206,7 @@ async def _run_prepare(ffmpeg: str, path: str, local: str, kind: str) -> None:
             cmd = [
                 ffmpeg, "-v", "error", "-y",
                 "-i", local,
-                "-map", "0:a:0?",
+                "-map", f"0:a:{stream}?",
                 "-vn",
                 "-c:a", "aac", "-b:a", "192k",
                 "-progress", "pipe:1", "-nostats",

@@ -25,12 +25,17 @@ function plUnsupportedAc3(audio) {
 function plHandleAudio(data) {
   // HLS carries its own AAC audio, and a prepared copy is already complete.
   if (plDead || plPrepared || plCompanion || plHlsToken) return;
-  if (data.audio) plHasAudio = Boolean(data.audio.codec);
-  if (data.audio && !data.audio.codec) {
+  const current = plAudioTracks[plAudioCurrent] || data.audio || {};
+  if (current && current.codec) plHasAudio = true;
+  else if (data.audio) plHasAudio = Boolean(data.audio.codec);
+  if (data.audio && !data.audio.codec && !plAudioTracks.length) {
     plSetStatus("This file has no audio track.", "warn");
     return;
   }
-  plCopyWhy = data.copy_reason || "";
+  plCopyWhy = current.copy_reason || data.copy_reason || "";
+  if (plAudioCurrent === 0 && (plCopyWhy || plUnsupportedAc3(current))) {
+    plAudioFirstBroken = true;
+  }
   // A browser copy only exists because one was needed for this exact file, so
   // prefer it even when the codec looks decodable: whoever made it found that
   // it wasn't.
@@ -38,24 +43,30 @@ function plHandleAudio(data) {
     plSwitchToPrepared();
     return;
   }
-  // A converted audio track exists: play the original (muted) video alongside
-  // it right away.
-  if (data.audio_ready) {
-    plStartCompanion();
+  // A converted audio track exists for the first stream: play the original
+  // (muted) video alongside it right away.
+  if (data.audio_ready && plAudioCurrent === 0) {
+    plStartCompanion(0);
     return;
   }
   // Keep the button reachable for surround audio even when the browser claims
   // it can decode it: a silent chrome/firefox is not obvious until it happens,
   // and converting the audio is the way out.
-  if (plIsAc3(data.audio)) plPrepare.hidden = false;
-  if (plUnsupportedAc3(data.audio)) {
-    plCopyWhy = "AC-3 audio";
-    plPrepareAudio();
+  if (plIsAc3(current)) plPrepare.hidden = false;
+  // Another stream can only be played through the companion path.
+  if (plAudioCurrent !== 0) {
+    plPrepare.hidden = false;
+    plPrepareAudio(plAudioCurrent);
     return;
   }
-  if (!data.needs_copy) return;
+  if (plUnsupportedAc3(current)) {
+    plCopyWhy = "AC-3 audio";
+    plPrepareAudio(plAudioCurrent);
+    return;
+  }
+  if (!plCopyWhy) return;
   plPrepare.hidden = false;
-  plPrepareAudio();
+  plPrepareAudio(plAudioCurrent);
 }
 
 // Why the audio was converted, as a lead-in for the status line; empty when
@@ -89,48 +100,67 @@ function plStopCompanion() {
   plCompanion = false;
   clearInterval(plSyncTimer);
   plSyncTimer = null;
-  plVideo.muted = false;
+  if (!plHlsToken) plVideo.muted = false;
   try { plAudio.pause(); } catch (err) { /* ignore */ }
   plAudio.removeAttribute("src");
 }
 
-function plAudioUrl() {
-  return "/api/player/audio?path=" + plEnc(PL.path) + "&prepared=1";
+function plAudioUrl(stream) {
+  return "/api/player/audio?path=" + plEnc(PL.path) +
+    "&prepared=1&stream=" + encodeURIComponent(stream || 0);
 }
 
-function plStartCompanion() {
-  if (plCompanion || plHlsToken || !plAudio) return;
-  plCompanion = true;
-  plPrepare.hidden = true;
-  plPrepare.disabled = false;
-  plVideo.muted = true;
-  plAudio.src = plAudioUrl();
-  plAudio.load();
+function plCompanionSync() {
+  if (!plCompanion || !plAudio) return;
+  if (plVideo.paused || plVideo.ended) {
+    if (!plAudio.paused) plAudio.pause();
+    return;
+  }
+  const attempt = plAudio.play();
+  if (attempt && typeof attempt.catch === "function") attempt.catch(() => { /* ignore */ });
+}
 
-  const sync = () => {
-    if (plVideo.paused || plVideo.ended) {
-      if (!plAudio.paused) plAudio.pause();
-      return;
-    }
-    const attempt = plAudio.play();
-    if (attempt && typeof attempt.catch === "function") attempt.catch(() => { /* ignore */ });
-  };
-  plVideo.addEventListener("play", sync);
-  plVideo.addEventListener("pause", sync);
+// The listeners that keep the companion track on the video are installed once;
+// switching languages only swaps plAudio.src.
+function plWireCompanion() {
+  plVideo.addEventListener("play", plCompanionSync);
+  plVideo.addEventListener("pause", plCompanionSync);
   plVideo.addEventListener("seeked", () => {
+    if (!plCompanion) return;
     try { plAudio.currentTime = plVideo.currentTime; } catch (err) { /* ignore */ }
-    sync();
+    plCompanionSync();
   });
   plVideo.addEventListener("ratechange", () => {
+    if (!plCompanion) return;
     try { plAudio.playbackRate = plVideo.playbackRate; } catch (err) { /* ignore */ }
   });
   plAudio.addEventListener("loadedmetadata", () => {
+    if (!plCompanion) return;
     try {
       if (plVideo.currentTime > 0.1) plAudio.currentTime = plVideo.currentTime;
       plAudio.playbackRate = plVideo.playbackRate;
     } catch (err) { /* ignore */ }
-    sync();
+    plCompanionSync();
   });
+}
+
+function plStartCompanion(stream) {
+  stream = Math.max(0, Number(stream) || 0);
+  if (plHlsToken || !plAudio) return;
+  if (plCompanion && stream === plAudioCurrent && plAudio.getAttribute("src")) {
+    plCompanionSync();
+    return;
+  }
+  if (plCompanion) plStopCompanion();
+  plCompanion = true;
+  plAudioCurrent = stream;
+  if (plAudioSel) plAudioSel.value = String(stream);
+  plPrepare.hidden = true;
+  plPrepare.disabled = false;
+  plVideo.muted = true;
+  plAudio.src = plAudioUrl(stream);
+  plAudio.load();
+
   // Two elements never stay sample-perfect; nudge the audio back onto the
   // video whenever they drift apart.
   clearInterval(plSyncTimer);
@@ -142,7 +172,7 @@ function plStartCompanion() {
   }, 4000);
 
   plSetStatus(plPlayingCompanion(), plCopyWhy ? "warn" : "");
-  sync();
+  plCompanionSync();
   plTryPlay();
 }
 
@@ -161,6 +191,9 @@ function plSwitchToPrepared() {
       try { plVideo.currentTime = at; } catch (err) { /* ignore */ }
     }
     plApplyModes(plCurrent);
+    // The copy carries the first audio stream; another chosen language still
+    // comes from the original file through the companion track.
+    if (plAudioCurrent > 0) plStartCompanion(plAudioCurrent);
     plTryPlay();
   };
   plVideo.addEventListener("loadedmetadata", restore);
@@ -168,12 +201,16 @@ function plSwitchToPrepared() {
   plVideo.load();
 }
 
-async function plPollPrepare() {
+async function plPollPrepare(stream) {
+  stream = Math.max(0, Number(stream) || 0);
   clearInterval(plPreparePoll);
   plPreparePoll = setInterval(async () => {
     let data = {};
     try {
-      const res = await fetch("/api/player/prepare/status?path=" + plEnc(PL.path));
+      const res = await fetch(
+        "/api/player/prepare/status?path=" + plEnc(PL.path) +
+        "&stream=" + encodeURIComponent(stream)
+      );
       data = await res.json();
     } catch (err) {
       return; // keep polling through a blip
@@ -183,38 +220,47 @@ async function plPollPrepare() {
       return;
     }
     clearInterval(plPreparePoll);
+    plPreparePoll = null;
     plPrepare.disabled = false;
+    plSetAudioBusy(false);
     if (data.status === "done") {
       if (data.kind === "copy" || plPrepareKind === "copy") plSwitchToPrepared();
-      else plStartCompanion();
+      else plStartCompanion(stream);
     } else if (data.status === "error") {
       plSetStatus(data.error || "The audio conversion failed.", "error");
     } else plIdleStatus();
   }, 1500);
 }
 
-async function plPrepareAudio() {
+async function plPrepareAudio(stream) {
   if (plPrepare.disabled) return;
+  stream = Math.max(0, Number(stream) || 0);
   plPrepare.disabled = true;
   plPrepareKind = "audio";
   plPrepare.textContent = "Fix audio";
   plSetStatus(plCopyProgress("Starting…"), "warn");
   try {
-    const res = await fetch("/api/player/prepare?path=" + plEnc(PL.path) + "&kind=audio");
+    const res = await fetch(
+      "/api/player/prepare?path=" + plEnc(PL.path) +
+      "&kind=audio&stream=" + encodeURIComponent(stream)
+    );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
       plSetStatus(data.error || "Could not start the audio conversion.", "error");
       plPrepare.disabled = false;
+      plSetAudioBusy(false);
       return;
     }
     if (data.status === "done") {
-      plStartCompanion();
+      plStartCompanion(stream);
       return;
     }
-    plPollPrepare();
+    plSetAudioBusy(true);
+    plPollPrepare(stream);
   } catch (err) {
     plSetStatus("Could not start the audio conversion: " + err, "error");
     plPrepare.disabled = false;
+    plSetAudioBusy(false);
   }
 }
 
@@ -236,7 +282,7 @@ async function plPrepareCopy() {
       plSwitchToPrepared();
       return;
     }
-    plPollPrepare();
+    plPollPrepare(plAudioCurrent);
   } catch (err) {
     plSetStatus("Could not start the browser copy: " + err, "error");
     plPrepare.disabled = false;
@@ -308,7 +354,7 @@ async function plOnVideoError() {
       "This browser can't play the file directly — switching to the Jellyfin stream…",
       "warn"
     );
-    if (await plStartHls(at)) return;
+    if (await plStartHls(at, plAudioHlsIndex())) return;
   }
   plDead = true;
   plSetOverlay(false);
@@ -337,6 +383,13 @@ function plInit() {
   plVideo.addEventListener("seeked", plRenderCues);
   plVideo.addEventListener("pause", plRenderCues);
   plVideo.textTracks.addEventListener("change", plOnTracksChange);
+  // Files can carry in-band subtitle tracks that appear with the metadata;
+  // keep them off so the "Off" choice really means no subtitles.
+  plVideo.addEventListener("loadedmetadata", () => {
+    plDisableForeignTracks();
+    plApplyModes(plCurrent);
+  });
+  plWireCompanion();
   plVideo.addEventListener("canplay", plTryPlay);
   plVideo.addEventListener("play", () => plSetOverlay(false));
   plVideo.addEventListener("error", plOnVideoError);
@@ -363,9 +416,10 @@ function plInit() {
     if (typeof plVideo.mozHasAudio === "boolean" && !plVideo.mozHasAudio) return;
     if (plVideo.audioTracks && plVideo.audioTracks.length === 0) return;
     plAudioChecked = true;
+    plAudioFirstBroken = true;
     plCopyWhy = "This file's audio";
     plPrepare.hidden = false;
-    plPrepareAudio();
+    plPrepareAudio(plAudioCurrent);
   });
 
   plVideo.addEventListener("stalled", () => {
@@ -412,9 +466,12 @@ function plInit() {
   });
 
   plSubs.addEventListener("change", () => plChooseTrack(plSubs.value));
+  if (plAudioSel) {
+    plAudioSel.addEventListener("change", () => plSwitchAudio(plAudioSel.value));
+  }
   plPrepare.addEventListener("click", () => {
     if (plPrepareKind === "copy") plPrepareCopy();
-    else plPrepareAudio();
+    else plPrepareAudio(plAudioCurrent);
   });
 
   // The Subfind dialog drives this page from its iframe: select a track (a

@@ -74,7 +74,12 @@ existing server over the API.
   among unread results. Error toasts stay until dismissed.
 - Player: the **Play** action on a row streams a library file in a small popup
   window — seek, speed, jump to a time — with any subtitle track attached
-  (embedded streams extracted, external files converted to WebVTT). Files whose
+  (embedded streams extracted, external files converted to WebVTT). A file with
+  more than one audio track gets an **Audio** selector in the player (both the
+  popup and the Subfind player): choosing a track restarts the HLS session on
+  that stream, or plays its own fast AAC conversion against the muted video,
+  resuming at the current position. Picking **Off** in the subtitle selector
+  really turns subtitles off, including in-band container tracks. Files whose
   audio the browser cannot decode (DTS, TrueHD, often AC-3) get a fast
   audio-only AAC conversion played alongside the muted video instead of a
   full remux; the slow remux is reserved for files whose video itself won't
@@ -471,7 +476,10 @@ keeps it selected.
 once the sync succeeds. **Delete** removes the file (Jellyfin is told the file
 changed right away). Embedded subtitle tracks are edited in the **Tracks**
 dialog instead; the player still lets you pick them from its subtitle
-selector, where they are read-only.
+selector, where they are read-only. The selector's **Off** entry hides every
+subtitle, including subtitle tracks the container exposes to the browser on
+its own. If the video has several audio tracks, the same player shows an
+**Audio** selector so the dialogue can be switched without leaving the dialog.
 
 Closing the dialog (clicking outside it, or Escape) re-scans the file with
 ffprobe and asks Jellyfin to refresh that path, so the Subtitles column and

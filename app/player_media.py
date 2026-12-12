@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from .files import _resolve, browser_roots
+from .media_probe import _probe_streams
 from .subtitles import _external_subtitles, resolve_ffmpeg, resolve_ffprobe
 
 # Subtitle codecs that are bitmaps rather than text: a browser can't render
@@ -58,6 +59,10 @@ UNPLAYABLE_AUDIO = {"dts", "truehd", "mlp"}
 # First-audio-stream probe, keyed like the play cache: path|size|mtime.
 _AUDIO_CACHE: dict[tuple[str, int, int], dict] = {}
 _AUDIO_CACHE_MAX = 64
+
+# Every audio stream of a file, for the player's language selector.
+_AUDIO_TRACKS_CACHE: dict[tuple[str, int, int], list[dict]] = {}
+_AUDIO_TRACKS_CACHE_MAX = 64
 
 # Converted WebVTT text, keyed by (path, track, mtime). Tiny: a subtitle file is
 # a few hundred kilobytes at most.
@@ -372,6 +377,13 @@ def _audio_info(local: str) -> dict | None:
     key = _audio_key(local)
     if key in _AUDIO_CACHE:
         return _AUDIO_CACHE[key]
+    # The player lists every audio stream on the same page load, so reuse that
+    # probe when it has already run instead of calling ffprobe twice.
+    tracks = _AUDIO_TRACKS_CACHE.get(key)
+    if tracks is not None:
+        info = _audio_summary(tracks[0]) if tracks else {}
+        _AUDIO_CACHE[key] = info
+        return info
     ffprobe = resolve_ffprobe()
     info = _probe_audio(ffprobe, local) if ffprobe else None
     if info is None:
@@ -380,6 +392,49 @@ def _audio_info(local: str) -> dict | None:
         _AUDIO_CACHE.clear()
     _AUDIO_CACHE[key] = info
     return info
+
+
+def _audio_summary(track: dict) -> dict:
+    """The subset :func:`audio_copy_reason` and the page need for one stream."""
+    return {
+        "codec": (track.get("codec") or "").lower(),
+        "channels": track.get("channels") or 0,
+        "layout": track.get("layout") or "",
+    }
+
+
+def _audio_tracks(local: str) -> list[dict] | None:
+    """Every audio stream of ``local`` in container order.
+
+    Returns ``None`` when ffprobe is missing or fails (the caller cannot tell an
+    unreadable file from a file with no audio), and ``[]`` for a silent file.
+    Each track carries its zero-based ``ordinal`` (what ffmpeg selects with
+    ``-map 0:a:N``) and its absolute container ``index`` (what Jellyfin uses for
+    ``AudioStreamIndex``).
+    """
+    key = _audio_key(local)
+    if key in _AUDIO_TRACKS_CACHE:
+        return _AUDIO_TRACKS_CACHE[key]
+    ffprobe = resolve_ffprobe()
+    if not ffprobe:
+        return None
+    try:
+        _subtitles, audio, _duration, error = _probe_streams(ffprobe, local)
+    except Exception:  # noqa: BLE001
+        return None
+    if error:
+        return None
+    tracks: list[dict] = []
+    for ordinal, track in enumerate(audio):
+        tracks.append({
+            **track,
+            "ordinal": ordinal,
+            "copy_reason": audio_copy_reason(track),
+        })
+    if len(_AUDIO_TRACKS_CACHE) >= _AUDIO_TRACKS_CACHE_MAX:
+        _AUDIO_TRACKS_CACHE.clear()
+    _AUDIO_TRACKS_CACHE[key] = tracks
+    return tracks
 
 
 def audio_copy_reason(audio: dict | None) -> str:

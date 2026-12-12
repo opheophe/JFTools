@@ -80,6 +80,7 @@ from .player_media import (
     _audio_from_probe,
     _audio_info,
     _audio_key,
+    _audio_tracks,
     _ffmpeg_to_vtt,
     _hms_to_seconds,
     _internal_spec,
@@ -243,6 +244,26 @@ async def player_tracks(user: str = Depends(require_login), path: str = Query(""
     if default >= 0:
         tracks[default]["default"] = True
 
+    # Every audio stream, for the language selector. Probe these before
+    # _audio_info so the first stream's summary comes from the same ffprobe run.
+    streams = await asyncio.to_thread(_audio_tracks, local)
+    audio_list: list[dict] = []
+    for ordinal, stream in enumerate(streams or []):
+        audio_list.append({
+            "index": stream.get("index"),
+            "ordinal": ordinal,
+            "lang": stream.get("lang") or "",
+            "code": stream.get("code") or "",
+            "title": stream.get("title") or "",
+            "name": stream.get("name") or stream.get("lang") or f"Audio {ordinal + 1}",
+            "codec": (stream.get("codec") or "").lower(),
+            "channels": stream.get("channels") or 0,
+            "layout": stream.get("layout") or "",
+            "default": bool(stream.get("default")),
+            "commentary": bool(stream.get("commentary")),
+            "copy_reason": stream.get("copy_reason") or audio_copy_reason(stream),
+        })
+
     # What the browser will make of this file's audio. The page needs to know
     # before it starts: an undecodable track plays silently without any error.
     audio = await asyncio.to_thread(_audio_info, local)
@@ -255,6 +276,7 @@ async def player_tracks(user: str = Depends(require_login), path: str = Query(""
         "file": os.path.basename(path.replace("\\", "/")),
         "tracks": tracks,
         "audio": audio,
+        "audio_tracks": audio_list,
         "video": video,
         "container": (video or {}).get("container", ""),
         "duration": float(duration or 0),
@@ -310,14 +332,15 @@ async def player_audio(
     user: str = Depends(require_login),
     path: str = Query(""),
     prepared: str = Query(""),
+    stream: int = Query(0),
 ):
     """The cached audio-only conversion, for the companion <audio> element.
 
     The conversion is AAC, so every browser can decode it; the page plays it
     alongside the original (muted) video when the file's own audio cannot be
-    decoded.
+    decoded. ``stream`` selects which embedded audio track was converted.
     """
-    local = _prepared_audio(path)
+    local = _prepared_audio(path, max(0, int(stream or 0)))
     if not local:
         return JSONResponse(
             {"ok": False, "error": "No converted audio for this file."},
@@ -371,18 +394,20 @@ async def player_prepare(
     user: str = Depends(require_login),
     path: str = Query(""),
     kind: str = Query("copy"),
+    stream: int = Query(0),
 ):
     """Start (or report) a playback aid.
 
-    ``kind="audio"`` converts only the audio track to AAC — fast and small —
-    which the page plays next to the original video. ``kind="copy"`` is the
-    full remux into a browser-friendly MP4, for files whose video itself will
-    not play.
+    ``kind="audio"`` converts only the chosen audio stream to AAC — fast and
+    small — which the page plays next to the original video. ``kind="copy"`` is
+    the full remux into a browser-friendly MP4, for files whose video itself
+    will not play.
     """
     global _prepare_task
 
     path = (path or "").strip()
     kind = (kind or "copy").strip().lower()
+    stream = max(0, int(stream or 0))
     if kind not in ("audio", "copy"):
         return JSONResponse(
             {"ok": False, "error": "Unknown preparation kind."}, status_code=400
@@ -394,19 +419,29 @@ async def player_prepare(
         return JSONResponse(
             {"ok": False, "error": "The video file is not reachable."}, status_code=404
         )
-    if kind == "audio" and _prepared_audio(path):
-        return JSONResponse({"ok": True, "status": "done", "percent": 100, "kind": kind})
+    if kind == "audio" and _prepared_audio(path, stream):
+        return JSONResponse({
+            "ok": True, "status": "done", "percent": 100,
+            "kind": kind, "stream": stream,
+        })
     if kind == "copy" and _prepared_file(path):
-        return JSONResponse({"ok": True, "status": "done", "percent": 100, "kind": kind})
+        return JSONResponse({
+            "ok": True, "status": "done", "percent": 100,
+            "kind": kind, "stream": 0,
+        })
 
     if _prepare_running():
-        if _prepare.get("path") == path and _prepare.get("kind") == kind:
+        same_audio = kind == "audio" and _prepare.get("stream", 0) == stream
+        if _prepare.get("path") == path and _prepare.get("kind") == kind and (
+            kind == "copy" or same_audio
+        ):
             return JSONResponse(
                 {
                     "ok": True,
                     "status": "running",
                     "percent": _prepare["percent"],
                     "kind": kind,
+                    "stream": stream,
                 }
             )
         return JSONResponse(
@@ -425,34 +460,60 @@ async def player_prepare(
         )
 
     _prepare.update({
-        "status": "running", "path": path, "percent": 0, "error": None, "kind": kind,
+        "status": "running", "path": path, "percent": 0, "error": None,
+        "kind": kind, "stream": stream,
     })
-    _prepare_task = asyncio.create_task(_run_prepare(ffmpeg, path, local, kind))
-    return JSONResponse({"ok": True, "status": "running", "percent": 0, "kind": kind})
+    _prepare_task = asyncio.create_task(
+        _run_prepare(ffmpeg, path, local, kind, stream)
+    )
+    return JSONResponse({
+        "ok": True, "status": "running", "percent": 0,
+        "kind": kind, "stream": stream,
+    })
 
 
 @router.get("/api/player/prepare/status")
-async def player_prepare_status(user: str = Depends(require_login), path: str = Query("")):
+async def player_prepare_status(
+    user: str = Depends(require_login),
+    path: str = Query(""),
+    stream: int = Query(0),
+):
     """Progress for the audio conversion or browser copy of one file."""
     path = (path or "").strip()
+    stream = max(0, int(stream or 0))
     kind = _prepare.get("kind")
-    if _prepare.get("path") == path and not _prepare_running():
+    same_job = (
+        _prepare.get("path") == path
+        and (kind != "audio" or _prepare.get("stream", 0) == stream)
+    )
+    if same_job and not _prepare_running():
         if _prepare["status"] == "error":
             return JSONResponse({
                 "ok": True, "status": "error", "percent": 0,
                 "error": _prepare["error"],
                 "kind": kind,
+                "stream": _prepare.get("stream", 0),
             })
-    if _prepare.get("path") == path and _prepare_running():
+        if _prepare["status"] == "done":
+            return JSONResponse({
+                "ok": True, "status": "done", "percent": 100,
+                "kind": kind,
+                "stream": _prepare.get("stream", 0),
+            })
+    if same_job and _prepare_running():
         percent = int(_prepare["percent"] or 0)
         label = "Converting audio…" if kind == "audio" else "Making a browser copy…"
         return JSONResponse({
             "ok": True, "status": "running", "percent": percent,
             "message": f"{label} {percent}%",
             "kind": kind,
+            "stream": _prepare.get("stream", 0),
         })
     if path and _prepared_file(path):
         return JSONResponse({"ok": True, "status": "done", "percent": 100, "kind": "copy"})
-    if path and _prepared_audio(path):
-        return JSONResponse({"ok": True, "status": "done", "percent": 100, "kind": "audio"})
+    if path and _prepared_audio(path, stream):
+        return JSONResponse({
+            "ok": True, "status": "done", "percent": 100,
+            "kind": "audio", "stream": stream,
+        })
     return JSONResponse({"ok": True, "status": "idle", "percent": 0})

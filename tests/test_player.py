@@ -45,6 +45,7 @@ def _stub_video_probe(monkeypatch):
     override these when they care about the values.
     """
     monkeypatch.setattr(player, "_video_info", lambda local: {})
+    monkeypatch.setattr(player, "_audio_tracks", lambda local: [])
     monkeypatch.setattr(player, "_duration_for", _fixed_duration(0.0))
 
 
@@ -376,6 +377,44 @@ async def test_tracks_route_leaves_audio_the_browser_can_decode_alone(
     assert data["copy_reason"] == ""
 
 
+async def test_tracks_route_lists_every_audio_stream(logged_in, media_root, monkeypatch):
+    video = _video(media_root, name="movie.mkv")
+
+    async def no_tracks(path):
+        return ([], [])
+
+    monkeypatch.setattr(player, "subtitle_tracks_for", no_tracks)
+    monkeypatch.setattr(player, "_audio_tracks", lambda local: [
+        {
+            "index": 1, "lang": "English", "code": "eng", "title": "",
+            "name": "English (DTS 5.1)*", "codec": "dts", "channels": 6,
+            "layout": "5.1(side)", "default": True, "commentary": False,
+            "copy_reason": "DTS audio",
+        },
+        {
+            "index": 2, "lang": "Swedish", "code": "swe", "title": "Commentary",
+            "name": "Swedish — Commentary (AAC stereo)", "codec": "aac",
+            "channels": 2, "layout": "stereo", "default": False,
+            "commentary": True, "copy_reason": "",
+        },
+    ])
+    monkeypatch.setattr(
+        player, "_audio_info", lambda local: {"codec": "dts", "channels": 6, "layout": ""}
+    )
+
+    async with _client() as client:
+        resp = await client.get("/api/player/tracks", params={"path": str(video)})
+    data = resp.json()
+    tracks = data["audio_tracks"]
+    assert [t["ordinal"] for t in tracks] == [0, 1]
+    assert [t["index"] for t in tracks] == [1, 2]
+    assert tracks[0]["default"] is True
+    assert tracks[0]["copy_reason"] == "DTS audio"
+    assert tracks[1]["lang"] == "Swedish"
+    assert tracks[1]["commentary"] is True
+    assert tracks[1]["copy_reason"] == ""
+
+
 async def test_tracks_route_reports_a_browser_copy_that_already_exists(
     logged_in, media_root, monkeypatch
 ):
@@ -600,14 +639,19 @@ class _FakeJellyfin:
         self.playback = playback
         self.api_root = "http://jf:8096"
         self.profile_request = None
+        self.audio_indices = []
         self.reports = []
         self.stopped = []
 
     def auth_headers(self):
         return {"X-Emby-Token": "sekret"}
 
-    async def get_playback_info(self, item_id, user_id, device_profile, start_ticks=0):
+    async def get_playback_info(
+        self, item_id, user_id, device_profile, start_ticks=0,
+        audio_stream_index=None,
+    ):
         self.profile_request = (item_id, user_id, device_profile, start_ticks)
+        self.audio_indices.append(audio_stream_index)
         return self.playback
 
     async def report_playback(
@@ -691,6 +735,41 @@ async def test_start_hls_session_falls_back_to_the_master_playlist(monkeypatch):
         assert "PlaySessionId=" in url
     finally:
         player._hls_sessions.pop(token, None)
+
+
+async def test_start_hls_session_selects_the_chosen_audio_track(monkeypatch):
+    fake = _hls_prereqs(
+        monkeypatch,
+        {
+            "MediaSources": [
+                {
+                    "Id": "source1",
+                    "PlaySessionId": "play1",
+                    "TranscodingUrl": (
+                        "http://docker-jf:8096/Videos/abc123/master.m3u8"
+                        "?PlaySessionId=play1&api_key=sekret"
+                    ),
+                }
+            ]
+        },
+    )
+    try:
+        data = await player._start_hls_session("/Media/Movie.mkv", audio_index=2)
+        session = player._hls_sessions[data["token"]]
+        assert fake.audio_indices == [2]
+        assert session["audio_index"] == 2
+    finally:
+        player._hls_sessions.pop(data["token"], None)
+
+
+async def test_start_hls_session_fallback_url_carries_the_audio_index(monkeypatch):
+    _hls_prereqs(monkeypatch, {"MediaSources": [{"Id": "source1"}]})
+    try:
+        data = await player._start_hls_session("/Media/Movie.mkv", audio_index=3)
+        url = player._hls_sessions[data["token"]]["url"]
+        assert "AudioStreamIndex=3" in url
+    finally:
+        player._hls_sessions.pop(data["token"], None)
 
 
 async def test_start_hls_session_needs_a_library_item(monkeypatch):
@@ -1035,6 +1114,57 @@ def test_audio_copy_reason_flags_only_what_no_browser_can_decode():
     assert player.audio_copy_reason(None) == ""
 
 
+def test_audio_tracks_numbers_streams_and_marks_undecodable_ones(monkeypatch):
+    monkeypatch.setattr(player_media, "_AUDIO_TRACKS_CACHE", {})
+    monkeypatch.setattr(player_media, "resolve_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(
+        player_media, "_probe_streams",
+        lambda ffprobe, local: (
+            [],
+            [
+                {"index": 1, "codec": "dts", "lang": "English", "channels": 6, "layout": "5.1"},
+                {"index": 3, "codec": "aac", "lang": "Swedish", "channels": 2, "layout": "stereo"},
+            ],
+            3600.0,
+            None,
+        ),
+    )
+
+    tracks = player_media._audio_tracks("movie.mkv")
+    assert [t["ordinal"] for t in tracks] == [0, 1]
+    assert [t["index"] for t in tracks] == [1, 3]
+    assert tracks[0]["copy_reason"] == "DTS audio"
+    assert tracks[1]["copy_reason"] == ""
+
+
+def test_audio_tracks_returns_none_when_the_probe_fails(monkeypatch):
+    monkeypatch.setattr(player_media, "_AUDIO_TRACKS_CACHE", {})
+    monkeypatch.setattr(player_media, "resolve_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(
+        player_media, "_probe_streams",
+        lambda ffprobe, local: ([], [], 0.0, "boom"),
+    )
+    assert player_media._audio_tracks("movie.mkv") is None
+
+
+def test_audio_info_reuses_the_full_audio_probe(media_root, monkeypatch):
+    video = _video(media_root)
+    key = player_media._audio_key(str(video))
+    monkeypatch.setattr(player_media, "_AUDIO_CACHE", {})
+    monkeypatch.setattr(
+        player_media, "_AUDIO_TRACKS_CACHE",
+        {key: [{"codec": "dts", "channels": 6, "layout": "5.1"}]},
+    )
+
+    def no_probe(ffprobe, local):
+        raise AssertionError("ffprobe should not run again")
+
+    monkeypatch.setattr(player_media, "_probe_audio", no_probe)
+    assert player_media._audio_info(str(video)) == {
+        "codec": "dts", "channels": 6, "layout": "5.1",
+    }
+
+
 # ---- the audio conversion ----------------------------------------------------
 
 
@@ -1059,6 +1189,53 @@ async def test_audio_route_serves_the_converted_track(logged_in, media_root, mon
     assert missing.status_code == 404
 
 
+def test_each_audio_stream_gets_its_own_companion_file(media_root, monkeypatch):
+    video = _video(media_root, name="movie.mkv")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
+
+    first = player._companion_file(str(video), str(video), 0)
+    second = player._companion_file(str(video), str(video), 1)
+    third = player._companion_file(str(video), str(video), 3)
+
+    assert first.name.endswith(".m4a")
+    assert second.name.endswith(".a1.m4a")
+    assert third.name.endswith(".a3.m4a")
+    assert len({first, second, third}) == 3
+
+
+def test_prepared_audio_finds_the_selected_stream(media_root, monkeypatch):
+    video = _video(media_root, name="movie.mkv")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
+
+    second = player._companion_file(str(video), str(video), 1)
+    second.parent.mkdir(parents=True, exist_ok=True)
+    second.write_bytes(b"m4a")
+
+    assert player._prepared_audio(str(video), 0) is None
+    assert player._prepared_audio(str(video), 1) == str(second)
+
+
+async def test_audio_route_serves_the_selected_stream(logged_in, media_root, monkeypatch):
+    video = _video(media_root, name="movie.mkv")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
+    second = player._companion_file(str(video), str(video), 1)
+    second.parent.mkdir(parents=True, exist_ok=True)
+    second.write_bytes(b"swedish-audio")
+
+    async with _client() as client:
+        chosen = await client.get(
+            "/api/player/audio",
+            params={"path": str(video), "prepared": "1", "stream": 1},
+        )
+        first = await client.get(
+            "/api/player/audio",
+            params={"path": str(video), "prepared": "1", "stream": 0},
+        )
+    assert chosen.status_code == 200
+    assert chosen.content == b"swedish-audio"
+    assert first.status_code == 404
+
+
 async def test_prepare_rejects_an_unknown_kind(logged_in, media_root):
     video = _video(media_root)
     async with _client() as client:
@@ -1081,8 +1258,9 @@ async def test_prepare_audio_kind_starts_an_audio_conversion(
     )
     seen = {}
 
-    async def fake_run(ffmpeg, path, local, kind):
+    async def fake_run(ffmpeg, path, local, kind, stream=0):
         seen["kind"] = kind
+        seen["stream"] = stream
 
     monkeypatch.setattr(player, "_run_prepare", fake_run)
 
@@ -1095,7 +1273,66 @@ async def test_prepare_audio_kind_starts_an_audio_conversion(
     assert data["status"] == "running"
     assert data["kind"] == "audio"
     await asyncio.sleep(0.05)
-    assert seen == {"kind": "audio"}
+    assert seen == {"kind": "audio", "stream": 0}
+
+
+async def test_prepare_audio_passes_the_selected_stream(
+    logged_in, media_root, monkeypatch
+):
+    video = _video(media_root, name="movie.mkv")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
+    monkeypatch.setattr(player, "resolve_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(player, "_prepare_task", None)
+    monkeypatch.setattr(
+        player, "_prepare",
+        {"status": "idle", "path": "", "percent": 0, "error": None, "kind": "", "stream": 0},
+    )
+    seen = {}
+
+    async def fake_run(ffmpeg, path, local, kind, stream=0):
+        seen["kind"] = kind
+        seen["stream"] = stream
+
+    monkeypatch.setattr(player, "_run_prepare", fake_run)
+
+    async with _client() as client:
+        resp = await client.get(
+            "/api/player/prepare",
+            params={"path": str(video), "kind": "audio", "stream": 2},
+        )
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["stream"] == 2
+    await asyncio.sleep(0.05)
+    assert seen == {"kind": "audio", "stream": 2}
+
+
+async def test_prepare_status_keeps_the_audio_kind_when_a_copy_also_exists(
+    logged_in, media_root, monkeypatch
+):
+    video = _video(media_root, name="movie.mkv")
+    monkeypatch.setattr(player_cache, "_play_cache_dir", lambda: media_root / "cache")
+    copy = player._cache_file(str(video), str(video))
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(b"mp4")
+    monkeypatch.setattr(player, "_prepare_task", None)
+    monkeypatch.setattr(
+        player, "_prepare",
+        {
+            "status": "done", "path": str(video), "percent": 100,
+            "error": None, "kind": "audio", "stream": 1,
+        },
+    )
+
+    async with _client() as client:
+        resp = await client.get(
+            "/api/player/prepare/status",
+            params={"path": str(video), "stream": 1},
+        )
+    data = resp.json()
+    assert data["status"] == "done"
+    assert data["kind"] == "audio"
+    assert data["stream"] == 1
 
 
 async def test_prepare_audio_kind_reports_an_existing_conversion(
