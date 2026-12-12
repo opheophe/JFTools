@@ -128,6 +128,30 @@ def item_id_for_path(path: str) -> str:
     return ""
 
 
+def _keep_probed_formats(previous: list[dict], fresh: list[dict]) -> None:
+    """Carry an ffprobe'd format into a fresh fetch, in place on ``fresh``.
+
+    Jellyfin reports some files (notably unscanned "extras") with a media source
+    but no streams, so the Formats tab probes them with ffprobe. A later fetch
+    rebuilds every row from Jellyfin and would overwrite that probed format with
+    the empty stream list again. Keep the probed format when Jellyfin's is
+    missing or streamless, and only when the probed one actually has a video or
+    audio stream.
+    """
+    probed = {
+        r.get("id") or r.get("path"): r.get("fmt")
+        for r in previous
+        if isinstance(r.get("fmt"), dict) and (r["fmt"].get("v") or r["fmt"].get("a"))
+    }
+    for row in fresh:
+        fmt = row.get("fmt")
+        if isinstance(fmt, dict) and (fmt.get("v") or fmt.get("a")):
+            continue
+        old = probed.get(row.get("id") or row.get("path"))
+        if old is not None:
+            row["fmt"] = old
+
+
 def migrate_cached_series() -> int:
     """Persist the removal of Series rows left by older versions.
 
@@ -216,6 +240,8 @@ async def _run_fetch() -> None:
                 r["favorited_by"] = _favorited_by(r, fav_by_id)
             else:
                 r["favorited_by"] = prev_fav.get(r.get("id"), [])
+
+        _keep_probed_formats(_state["rows"], rows)
 
         rows.sort(key=lambda r: r["file"].lower())
         _state["rows"] = rows

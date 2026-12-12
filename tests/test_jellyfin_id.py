@@ -306,6 +306,40 @@ async def test_run_fetch_cancelled_leaves_non_running_status(monkeypatch):
 
     assert jid._fetch["status"] == "cancelled"
 
+def test_keep_probed_formats_preserves_ffprobe_across_fetch():
+    previous = [
+        {"id": "a", "path": "/x.mkv", "fmt": {"c": "mkv", "v": {"c": "h264"}, "a": [{"c": "aac", "ch": 2, "l": "eng"}]}},
+    ]
+    fresh = [
+        {"id": "a", "path": "/x.mkv", "fmt": {"c": "mkv", "v": None, "a": []}},
+    ]
+    jid._keep_probed_formats(previous, fresh)
+    assert fresh[0]["fmt"]["v"]["c"] == "h264"
+    assert fresh[0]["fmt"]["a"][0]["c"] == "aac"
+
+
+def test_keep_probed_formats_keeps_fresh_when_jellyfin_has_streams():
+    previous = [
+        {"id": "a", "path": "/x.mkv", "fmt": {"c": "mkv", "v": {"c": "h264"}, "a": []}},
+    ]
+    fresh = [
+        {"id": "a", "path": "/x.mkv", "fmt": {"c": "mkv", "v": {"c": "av1"}, "a": [{"c": "opus", "ch": 2, "l": "eng"}]}},
+    ]
+    jid._keep_probed_formats(previous, fresh)
+    assert fresh[0]["fmt"]["v"]["c"] == "av1"
+
+
+def test_keep_probed_formats_fills_a_missing_format():
+    previous = [
+        {"id": "a", "path": "/x.mkv", "fmt": {"c": "mkv", "v": {"c": "h264"}, "a": []}},
+    ]
+    fresh = [
+        {"id": "a", "path": "/x.mkv"},
+    ]
+    jid._keep_probed_formats(previous, fresh)
+    assert fresh[0]["fmt"]["v"]["c"] == "h264"
+
+
 def test_rename_cached_path_updates_the_cached_row(tmp_path, monkeypatch):
     monkeypatch.setattr(jid, "_ID_FILE", tmp_path / "jellyfin_id.json")
     monkeypatch.setattr(jid, "_state", {
