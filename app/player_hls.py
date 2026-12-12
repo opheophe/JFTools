@@ -109,6 +109,31 @@ def _strip_api_key(url: str) -> str:
     )
 
 
+def _with_stream_params(url: str, start_ticks: int, audio_index: int | None) -> str:
+    """Make an HLS URL carry the requested start position and audio stream.
+
+    Jellyfin can omit ``StartTimeTicks`` and ``AudioStreamIndex`` from the
+    ``TranscodingUrl`` its PlaybackInfo returns; when they are missing the
+    transcode starts at 0 on the file's default audio, so the player's
+    audio-track switch would silently reset the position and ignore the chosen
+    language. The master playlist endpoint honours both parameters, so set them
+    here explicitly.
+    """
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if k not in ("StartTimeTicks", "AudioStreamIndex")
+    ]
+    if start_ticks > 0:
+        query.append(("StartTimeTicks", str(start_ticks)))
+    if audio_index is not None:
+        query.append(("AudioStreamIndex", str(audio_index)))
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), parts.fragment)
+    )
+
+
 def _encode_asset(url: str) -> str:
     raw = base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii")
     return raw.rstrip("=")
@@ -190,6 +215,18 @@ async def _start_hls_session(
     if not user_id:
         raise JellyfinError("Jellyfin has no user to play this item as.")
 
+    # A previous session for the same file may still be transcoding when a new
+    # one is requested (switching audio, or re-opening the player). Stop it
+    # first so Jellyfin starts a fresh transcode with the requested audio stream
+    # and position instead of handing back the old session unchanged.
+    for token, old in list(_hls_sessions.items()):
+        if old.get("path") == path:
+            _hls_sessions.pop(token, None)
+            try:
+                await client.stop_transcode(old.get("play_session_id") or "")
+            except JellyfinError:
+                pass
+
     start_ticks = max(0, int(float(start_seconds or 0) * 10_000_000))
     data = await client.get_playback_info(
         row["id"], user_id, HLS_DEVICE_PROFILE,
@@ -221,11 +258,12 @@ async def _start_hls_session(
             "RequireAvc": "true",
             "Context": "Streaming",
             "MaxAudioChannels": "2",
-            "StartTimeTicks": str(start_ticks),
         }
-        if audio_index is not None:
-            params["AudioStreamIndex"] = str(audio_index)
         url = f"/Videos/{row['id']}/master.m3u8?{urllib.parse.urlencode(params)}"
+
+    # Carry the start position and chosen audio stream on the master playlist
+    # URL itself, whatever Jellyfin put in the TranscodingUrl.
+    url = _with_stream_params(url, start_ticks, audio_index)
 
     absolute = _absolute_jellyfin(url)
     token = secrets.token_urlsafe(24)

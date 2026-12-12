@@ -707,6 +707,7 @@ async def test_start_hls_session_uses_the_transcoding_url(monkeypatch):
 
         session = player._hls_sessions[token]
         assert session["url"].startswith("http://jf:8096/Videos/abc123/master.m3u8?")
+        assert "StartTimeTicks=125000000" in session["url"]
         assert session["item_id"] == "abc123"
         assert session["media_source_id"] == "source1"
 
@@ -758,6 +759,7 @@ async def test_start_hls_session_selects_the_chosen_audio_track(monkeypatch):
         session = player._hls_sessions[data["token"]]
         assert fake.audio_indices == [2]
         assert session["audio_index"] == 2
+        assert "AudioStreamIndex=2" in session["url"]
     finally:
         player._hls_sessions.pop(data["token"], None)
 
@@ -770,6 +772,21 @@ async def test_start_hls_session_fallback_url_carries_the_audio_index(monkeypatc
         assert "AudioStreamIndex=3" in url
     finally:
         player._hls_sessions.pop(data["token"], None)
+
+
+async def test_start_hls_session_stops_a_previous_session_for_the_file(monkeypatch):
+    fake = _hls_prereqs(monkeypatch, {"MediaSources": [{"Id": "source1"}]})
+    player._hls_sessions["oldtoken"] = {
+        "path": "/Media/Movie.mkv",
+        "play_session_id": "oldplay",
+    }
+    try:
+        data = await player._start_hls_session("/Media/Movie.mkv")
+        assert "oldtoken" not in player._hls_sessions
+        assert "oldplay" in fake.stopped
+        player._hls_sessions.pop(data["token"], None)
+    finally:
+        player._hls_sessions.pop("oldtoken", None)
 
 
 async def test_start_hls_session_needs_a_library_item(monkeypatch):
