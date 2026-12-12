@@ -138,7 +138,6 @@ with `gosu` before running the app. See **Data & permissions**.
 | --- | --- |
 | `latest` | Newest tagged release |
 | `X.Y.Z`, `X.Y` | A specific release |
-| `edge` | Latest build from `main` (for testing) |
 | `sha-xxxxxxx` | A specific commit |
 
 Pin a version in compose (`image: ghcr.io/opheophe/jftools:1.2.3`) if you prefer
@@ -702,8 +701,9 @@ Images are built and published by `.github/workflows/docker-publish.yml`:
   ```bash
   ./release.sh 1.0.0         # Linux/macOS
   ```
-  Pushing tag `v1.0.0` publishes `1.0.0`, `1.0` and `latest`.
-- **Edge build** — every push to `main` publishes `edge`.
+  Pushing tag `v1.0.0` publishes `1.0.0`, `1.0` and `latest`. Ordinary pushes
+  to `main` do not build an image — the tag is the only image build per
+  release.
 - You can also trigger a build manually from the Actions tab
   (`workflow_dispatch`).
 

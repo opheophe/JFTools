@@ -114,6 +114,6 @@ def test_newer_compares_semver_only():
     assert _newer("1.3.3", "1.3.2")
     assert not _newer("1.3.2", "1.3.2")
     assert not _newer("1.3.1", "1.3.2")
-    # Non-semver current versions (dev / edge) never flag an update.
+    # Non-semver current versions (dev / a branch name) never flag an update.
     assert not _newer("1.3.3", "dev")
     assert not _newer("1.3.3", "main")

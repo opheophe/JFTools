@@ -4,11 +4,12 @@ name: Build and publish image
 #   ghcr.io/opheophe/jftools
 #
 #   - push a tag like v1.2.3  -> tags 1.2.3, 1.2, latest, sha-xxxxxxx
-#   - push to main            -> tag  edge, sha-xxxxxxx
-#   - manual run              -> whatever the ref produces (usually :edge)
+#   - manual run              -> whatever the ref produces (usually sha-xxxxxxx)
+#
+# Ordinary pushes to main do not build: the release tag is the only image build
+# per release, so one release produces one image.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -50,7 +51,6 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,format=short
 
       - name: Build and push

@@ -46,8 +46,8 @@ def _parse_version(value: str) -> tuple[int, ...]:
 def _newer(latest: str, current: str) -> bool:
     """True when ``latest`` is a newer semver than ``current``.
 
-    Non-semver values (``dev``, ``main``/``edge``) never compare as "newer", so
-    local builds and edge images don't get a false update flag.
+    Non-semver values (``dev``, a branch name) never compare as "newer", so
+    local builds don't get a false update flag.
     """
     if not _is_semver(latest) or not _is_semver(current):
         return False
