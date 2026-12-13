@@ -15,6 +15,8 @@ def test_normalize_base_url_strips_the_search_link():
     assert arr.normalize_base_url("http://h:7878/") == "http://h:7878"
     assert arr.normalize_base_url("http://h/radarr/add/new?term=") == "http://h/radarr"
     assert arr.normalize_base_url("") == ""
+    # A malformed host is kept as typed instead of raising on save.
+    assert arr.normalize_base_url("http://[::1") == "http://[::1"
 
 
 def test_is_ancestor_uses_path_boundaries():
@@ -229,3 +231,198 @@ async def test_arr_rescan_route_rejects_a_bad_kind():
     resp = await api_arr_rescan(kind="lidarr", path="/x", user="tester")
 
     assert resp.status_code == 400
+
+
+# ---- deep links -------------------------------------------------------------
+
+
+class _LinkArr:
+    """A client stand-in that answers lookups from a fixed table."""
+
+    def __init__(self, base_url="http://h:7878", movies=None):
+        self.kind = "radarr"
+        self.base_url = base_url
+        self.api_key = "k"
+        self.movies = movies or {}
+        self.asked = []
+
+    async def movie_by_tmdb(self, tmdb):
+        self.asked.append(tmdb)
+        return self.movies.get(tmdb, [])
+
+    async def series(self):
+        return [
+            {"id": 163, "title": "Blackadder", "titleSlug": "blackadder", "path": "/tv/Blackadder"},
+            {"id": 999, "title": "Other", "titleSlug": "other-show", "path": "/tv/Other"},
+        ]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_arr_caches():
+    arr._series_cache.clear()
+    arr._link_cache.clear()
+    yield
+    arr._series_cache.clear()
+    arr._link_cache.clear()
+
+
+def test_base_url_uses_the_plain_setting(_configured):
+    assert arr.base_url("radarr") == "http://h:7878"
+    assert arr.base_url("sonarr") == "http://h:8989"
+
+
+def test_base_url_strips_a_legacy_search_suffix(monkeypatch):
+    monkeypatch.setattr(config._settings, "radarr_url", "http://h:7878/add/new?term=")
+    monkeypatch.setattr(config._settings, "sonarr_url", "")
+    assert arr.base_url("radarr") == "http://h:7878"
+    assert arr.base_url("sonarr") == ""
+
+
+async def test_movie_links_build_the_movie_page_and_cache_the_answer(_configured, monkeypatch):
+    fake = _LinkArr(movies={"136400": [{"id": 3004, "titleSlug": "136400"}]})
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+
+    assert await arr.movie_links(["136400"]) == {"136400": "http://h:7878/movie/136400"}
+    # A second page of rows does not ask Radarr again, misses included.
+    assert await arr.movie_links(["136400", "5"]) == {"136400": "http://h:7878/movie/136400"}
+    assert fake.asked == ["136400", "5"]
+
+
+async def test_movie_links_for_paths_uses_the_cached_tmdb(_configured, monkeypatch):
+    fake = _LinkArr(movies={"136400": [{"id": 3004, "titleSlug": "136400"}]})
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+    monkeypatch.setattr(
+        arr, "_tmdb_for_path", lambda p: "136400" if p == "/Filmer/2 Guns/a.mkv" else ""
+    )
+
+    links = await arr.movie_links_for_paths(["/Filmer/2 Guns/a.mkv", "/Filmer/Unknown/a.mkv"])
+
+    assert links == {"/Filmer/2 Guns/a.mkv": "http://h:7878/movie/136400"}
+
+
+async def test_series_links_build_the_series_page(_configured, monkeypatch):
+    fake = _LinkArr(base_url="http://h:8989")
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Serier", "to": "/m/Serier", "sonarr": "/tv"}],
+    )
+
+    links = await arr.series_links(["/Serier/Blackadder/Season 1/a.mkv", "/Filmer/a.mkv"])
+
+    assert links == {"/Serier/Blackadder/Season 1/a.mkv": "http://h:8989/series/blackadder"}
+
+
+async def test_links_for_paths_combines_both_apps(_configured, monkeypatch):
+    fake = _LinkArr(movies={"136400": [{"id": 3004, "titleSlug": "136400"}]})
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+    monkeypatch.setattr(arr, "_tmdb_for_path", lambda p: "136400")
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Serier", "to": "/m/Serier", "sonarr": "/tv"}],
+    )
+
+    links = await arr.links_for_paths(["/Filmer/a.mkv"], ["/Serier/Blackadder/a.mkv"])
+
+    assert links == {
+        "radarr": {"/Filmer/a.mkv": "http://h:7878/movie/136400"},
+        "sonarr": {"/Serier/Blackadder/a.mkv": "http://h:7878/series/blackadder"},
+    }
+
+
+async def test_links_are_empty_when_the_apps_are_unconfigured(monkeypatch):
+    monkeypatch.setattr(config._settings, "radarr_url", "")
+    monkeypatch.setattr(config._settings, "radarr_api_key", "")
+    monkeypatch.setattr(config._settings, "sonarr_url", "")
+    monkeypatch.setattr(config._settings, "sonarr_api_key", "")
+
+    assert await arr.links_for_paths(["/Filmer/a.mkv"], ["/Serier/x/a.mkv"]) == {
+        "radarr": {},
+        "sonarr": {},
+    }
+
+
+async def test_links_survive_an_arr_error(_configured, monkeypatch):
+    class Offline(_LinkArr):
+        async def movie_by_tmdb(self, tmdb):
+            raise arr.ArrError("offline")
+
+    monkeypatch.setattr(arr, "_client", lambda kind: Offline())
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Serier", "to": "/m/Serier", "sonarr": "/tv"}],
+    )
+
+    links = await arr.links_for_paths(["/Filmer/a.mkv"], [])
+
+    assert links == {"radarr": {}, "sonarr": {}}
+
+
+def _json_request(payload):
+    """A Starlette request carrying a JSON body, for the route tests."""
+    from starlette.requests import Request
+
+    body = json.dumps(payload).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/arr/links",
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive,
+    )
+
+
+async def test_arr_links_route_answers_with_both_maps(monkeypatch):
+    from app.media import api_arr_links
+
+    async def fake_links(movies, shows):
+        assert movies == ["/m/a.mkv"]
+        assert shows == ["/tv/b.mkv"]
+        return {
+            "radarr": {"/m/a.mkv": "http://h/movie/1"},
+            "sonarr": {"/tv/b.mkv": "http://h/series/2"},
+        }
+
+    monkeypatch.setattr(arr, "links_for_paths", fake_links)
+
+    resp = await api_arr_links(
+        _json_request({"radarr": ["/m/a.mkv"], "sonarr": ["/tv/b.mkv"]}), user="tester"
+    )
+
+    data = json.loads(resp.body)
+    assert data == {
+        "ok": True,
+        "radarr": {"/m/a.mkv": "http://h/movie/1"},
+        "sonarr": {"/tv/b.mkv": "http://h/series/2"},
+    }
+
+
+async def test_arr_links_route_ignores_a_malformed_body():
+    from app.media import api_arr_links
+
+    resp = await api_arr_links(_json_request(["not", "a", "dict"]), user="tester")
+
+    assert json.loads(resp.body) == {"ok": True, "radarr": {}, "sonarr": {}}
+
+
+async def test_arr_links_route_keeps_search_links_on_failure(monkeypatch):
+    from app.media import api_arr_links
+
+    async def broken(movies, shows):
+        raise arr.ArrError("offline")
+
+    monkeypatch.setattr(arr, "links_for_paths", broken)
+
+    resp = await api_arr_links(_json_request({"radarr": ["/m/a.mkv"]}), user="tester")
+
+    assert json.loads(resp.body) == {"ok": True, "radarr": {}, "sonarr": {}}
+

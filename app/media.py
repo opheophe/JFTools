@@ -235,15 +235,67 @@ async def api_item(
         it = await client.get_item_any(item_id, _USER_ITEM_FIELDS, uid)
     except JellyfinError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    details = _item_details(it)
+    # The popup links to the movie/series page when the item is in Radarr or
+    # Sonarr, and to that app's search page otherwise (the client builds that
+    # fallback from the base URL below). Lookups are best-effort: the popup must
+    # open even when an arr is down.
+    from .arr import base_url, links_for_paths
+
+    radarr_url = base_url("radarr")
+    sonarr_url = base_url("sonarr")
+    radarr_link = ""
+    sonarr_link = ""
+    path = details.get("path") or ""
+    kind = details.get("type") or ""
+    try:
+        if path and kind in ("Movie", "Video") and radarr_url:
+            radarr_link = (await links_for_paths([path], []))["radarr"].get(path, "")
+        elif path and kind in ("Series", "Episode") and sonarr_url:
+            sonarr_link = (await links_for_paths([], [path]))["sonarr"].get(path, "")
+    except Exception as exc:  # noqa: BLE001 — the popup must open regardless
+        log("Arr", "WARN", f"Arr link lookup failed ({item_id}): {exc}")
+
     return JSONResponse(
         {
             "ok": True,
-            "item": _item_details(it),
+            "item": details,
             "jellyfin_url": config.settings.jellyfin_url,
-            "radarr_url": config.settings.radarr_url,
-            "sonarr_url": config.settings.sonarr_url,
+            "radarr_url": radarr_url,
+            "sonarr_url": sonarr_url,
+            "radarr_link": radarr_link,
+            "sonarr_link": sonarr_link,
         }
     )
+
+
+@router.post("/api/arr/links")
+async def api_arr_links(request: Request, user: str = Depends(require_login)):
+    """Resolve a page of rows to Radarr/Sonarr deep links.
+
+    The table posts the library paths of its rendered movie and series/episode
+    rows (``{"radarr": [...], "sonarr": [...]}``) once per page and patches the
+    "Open" menu links with the answer; an item that is not in the app keeps its
+    search link. Lookups are cached, so re-rendering the same rows is free.
+    """
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001 — an empty or malformed body means no links
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    movies = payload.get("radarr") if isinstance(payload.get("radarr"), list) else []
+    shows = payload.get("sonarr") if isinstance(payload.get("sonarr"), list) else []
+
+    from .arr import links_for_paths
+
+    try:
+        result = await links_for_paths(movies, shows)
+    except Exception as exc:  # noqa: BLE001 — a lookup failure must not break a page
+        log("Arr", "WARN", f"Arr link lookup failed: {exc}")
+        result = {"radarr": {}, "sonarr": {}}
+    return JSONResponse({"ok": True, **result})
 
 
 @router.get("/api/media/image/{item_id}")

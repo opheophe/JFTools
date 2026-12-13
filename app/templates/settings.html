@@ -29,11 +29,11 @@
 
 <section class="card">
   <h2>Integrations</h2>
-  <p class="muted">Radarr/Sonarr connection for Movie Match's "Open" links and rescan actions.</p>
+  <p class="muted">Radarr/Sonarr connection: the row <strong>Open</strong> links and rescan actions. Enter the app's base URL, e.g. <code>http://host:7878</code>.</p>
   <form id="integrations-form" method="post" action="/settings/integrations">
     <label for="radarr_url">Radarr URL</label>
     <input type="text" id="radarr_url" name="radarr_url" value="{{ radarr_url }}"
-           placeholder="http://host:7878/add/new?term=">
+           placeholder="http://host:7878">
 
     <label for="radarr_api_key">Radarr API key</label>
     <input type="password" id="radarr_api_key" name="radarr_api_key" value=""
@@ -43,7 +43,7 @@
 
     <label for="sonarr_url">Sonarr URL</label>
     <input type="text" id="sonarr_url" name="sonarr_url" value="{{ sonarr_url }}"
-           placeholder="http://host:8989/add/new?term=">
+           placeholder="http://host:8989">
 
     <label for="sonarr_api_key">Sonarr API key</label>
     <input type="password" id="sonarr_api_key" name="sonarr_api_key" value=""

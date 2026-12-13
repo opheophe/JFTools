@@ -226,7 +226,7 @@ function renderPopup(resp, desc) {
   if ((item.type === "Movie" || item.type === "Video") && resp.radarr_url) {
     links.appendChild(el("a", {
       class: "pop-link",
-      href: resp.radarr_url + encodeURIComponent(item.name),
+      href: resp.radarr_link || arrSearchHref(resp.radarr_url, item.name),
       target: "_blank",
       rel: "noopener",
       text: "Radarr",
@@ -234,7 +234,7 @@ function renderPopup(resp, desc) {
   } else if ((item.type === "Series" || item.type === "Episode") && resp.sonarr_url) {
     links.appendChild(el("a", {
       class: "pop-link",
-      href: resp.sonarr_url + encodeURIComponent(item.series || item.name),
+      href: resp.sonarr_link || arrSearchHref(resp.sonarr_url, item.series || item.name),
       target: "_blank",
       rel: "noopener",
       text: "Sonarr",

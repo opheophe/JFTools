@@ -350,6 +350,7 @@ async def search_page(request: Request, user: str = Depends(require_login)):
 
 @router.get("/api/jellyfin-id/items")
 async def jellyfin_id_items(request: Request, user: str = Depends(require_login)):
+    from .arr import base_url as arr_base_url
     from .subtitles import preferred_language_names, scans_map, subtitles_ok
 
     preferred = preferred_language_names()
@@ -373,8 +374,8 @@ async def jellyfin_id_items(request: Request, user: str = Depends(require_login)
             "marks": sorted(_state["marks"]),
             "last_sync": _state["last_sync"],
             "jellyfin_url": config.settings.jellyfin_url,
-            "radarr_url": config.settings.radarr_url,
-            "sonarr_url": config.settings.sonarr_url,
+            "radarr_url": arr_base_url("radarr"),
+            "sonarr_url": arr_base_url("sonarr"),
             "radarr_ready": bool(config.settings.radarr_url and config.settings.radarr_api_key),
             "sonarr_ready": bool(config.settings.sonarr_url and config.settings.sonarr_api_key),
             "file_mgmt": config.settings.file_mgmt,

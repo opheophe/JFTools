@@ -266,6 +266,8 @@ def _scan_summary(entry: dict | None) -> dict | None:
 @router.get("/api/formats/items")
 async def formats_items(request: Request, user: str = Depends(require_login)):
     """Every fetched row plus its compact format, without the scan payload."""
+    from .arr import base_url as arr_base_url
+
     maps = config.settings.path_maps
     scans = scans_map()
     rows = []
@@ -296,8 +298,8 @@ async def formats_items(request: Request, user: str = Depends(require_login)):
             "rows": rows,
             "last_sync": jellyfin_id._state["last_sync"],
             "jellyfin_url": config.settings.jellyfin_url,
-            "radarr_url": config.settings.radarr_url,
-            "sonarr_url": config.settings.sonarr_url,
+            "radarr_url": arr_base_url("radarr"),
+            "sonarr_url": arr_base_url("sonarr"),
             "radarr_ready": bool(config.settings.radarr_url and config.settings.radarr_api_key),
             "sonarr_ready": bool(config.settings.sonarr_url and config.settings.sonarr_api_key),
             "file_mgmt": config.settings.file_mgmt,

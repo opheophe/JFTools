@@ -176,6 +176,8 @@ async def libraries_page(request: Request, user: str = Depends(require_login)):
 
 @router.get("/api/libraries")
 async def api_libraries(request: Request, user: str = Depends(require_login)):
+    from .arr import base_url as arr_base_url
+
     # First view with no cached data: kick off a background fetch. Also refill a
     # cache written by an older version — one whose recent rows have no item id
     # (needed for the popup) or no path (needed by the row action pills).
@@ -204,8 +206,8 @@ async def api_libraries(request: Request, user: str = Depends(require_login)):
             # Row action pills link out to Jellyfin/Radarr/Sonarr; same keys the
             # Movie Match and Search payloads carry.
             "jellyfin_url": config.settings.jellyfin_url,
-            "radarr_url": config.settings.radarr_url,
-            "sonarr_url": config.settings.sonarr_url,
+            "radarr_url": arr_base_url("radarr"),
+            "sonarr_url": arr_base_url("sonarr"),
             "radarr_ready": bool(config.settings.radarr_url and config.settings.radarr_api_key),
             "sonarr_ready": bool(config.settings.sonarr_url and config.settings.sonarr_api_key),
             "file_mgmt": config.settings.file_mgmt,

@@ -6,7 +6,9 @@
 // Tracks ▾ and, where asked for, Google ▾. One builder so the Search,
 // Movie Match and Libraries tables cannot drift apart; ``cfg.urls`` supplies
 // the base URLs (Jellyfin/Radarr/Sonarr, empty when unconfigured) and
-// ``cfg.google`` adds the trailing Google menu.
+// ``cfg.google`` adds the trailing Google menu. The Radarr/Sonarr "Open" links
+// start as the app's search page and are upgraded to the item's own page when
+// the app knows it (see the deep-link helpers below).
 
 function rowActions(r, cfg) {
   cfg = cfg || {};
@@ -20,9 +22,9 @@ function rowActions(r, cfg) {
     openItems.push(hoverMenuLink(urls.jellyfin.replace(/\/+$/, "") + "/web/#/details?id=" + enc(r.id), "Jellyfin"));
   }
   if ((r.type === "Movie" || r.type === "Video") && urls.radarr) {
-    openItems.push(hoverMenuLink(urls.radarr + enc(r.name), "Radarr"));
+    openItems.push(arrOpenItem("radarr", urls.radarr, r.name, r.path));
   } else if ((r.type === "Series" || r.type === "Episode") && urls.sonarr) {
-    openItems.push(hoverMenuLink(urls.sonarr + enc(r.series || r.name), "Sonarr"));
+    openItems.push(arrOpenItem("sonarr", urls.sonarr, r.series || r.name, r.path));
   }
   td.appendChild(hoverMenuButton("Open", openItems, "open"));
 
@@ -102,6 +104,103 @@ function rowActions(r, cfg) {
 
   if (cfg.google) td.appendChild(rowGoogleMenu(r));
   return td;
+}
+
+// ---- Radarr/Sonarr deep links ----------------------------------------------
+//
+// "Open → Radarr/Sonarr" points at the app's search page at render time. Once
+// per render the paths of the rendered rows go to /api/arr/links, which answers
+// with the movie/series page of the items that are actually in Radarr/Sonarr;
+// those anchors are patched in place and the rest keep their search link.
+// Answers (including misses) are kept for the session, so re-rendering a page
+// of rows costs nothing after the first look.
+
+const ARR_LINK_CACHE = { radarr: {}, sonarr: {} };
+const ARR_LINK_BATCH = 250;
+let arrLinkTimer = null;
+
+// The plain app URL, tolerating a legacy ".../add/new?term=" setting.
+function arrBaseUrl(url) {
+  return String(url || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/add\/new(\?.*)?$/, "");
+}
+
+// The app's search page for a title that is not (yet) known to be in the app.
+function arrSearchHref(url, title) {
+  return arrBaseUrl(url) + "/add/new?term=" + encodeURIComponent(title || "");
+}
+
+function arrOpenItem(kind, url, title, path) {
+  const a = hoverMenuLink(arrSearchHref(url, title), kind === "radarr" ? "Radarr" : "Sonarr");
+  if (path) {
+    a.dataset.arrKind = kind;
+    a.dataset.arrPath = path;
+    scheduleArrLinks();
+  }
+  return a;
+}
+
+function scheduleArrLinks() {
+  if (arrLinkTimer) return;
+  arrLinkTimer = setTimeout(resolveArrLinks, 0);
+}
+
+function arrApplyLink(a, url) {
+  a.setAttribute("href", url);
+  delete a.dataset.arrKind;
+  delete a.dataset.arrPath;
+}
+
+async function resolveArrLinks() {
+  arrLinkTimer = null;
+  const pending = { radarr: [], sonarr: [] };
+  const queried = { radarr: [], sonarr: [] };
+  document.querySelectorAll("a[data-arr-kind]").forEach((a) => {
+    const kind = a.dataset.arrKind;
+    const path = a.dataset.arrPath || "";
+    const cache = ARR_LINK_CACHE[kind];
+    if (!cache || !path) return;
+    if (cache[path]) {
+      arrApplyLink(a, cache[path]);
+      return;
+    }
+    const list = pending[kind];
+    if (list.length < ARR_LINK_BATCH && list.indexOf(path) === -1) list.push(path);
+  });
+  if (!pending.radarr.length && !pending.sonarr.length) return;
+
+  let found;
+  try {
+    found = await requestJSON("/api/arr/links", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pending),
+    });
+  } catch (e) {
+    return; // keep every row's search link
+  }
+  ["radarr", "sonarr"].forEach((kind) => {
+    const hits = (found && found[kind]) || {};
+    Object.keys(hits).forEach((path) => {
+      if (hits[path]) ARR_LINK_CACHE[kind][path] = hits[path];
+    });
+    queried[kind] = pending[kind];
+  });
+
+  // Patch what was asked for, including anchors rendered while waiting.
+  document.querySelectorAll("a[data-arr-kind]").forEach((a) => {
+    const kind = a.dataset.arrKind;
+    const path = a.dataset.arrPath || "";
+    const cache = ARR_LINK_CACHE[kind] || {};
+    if (cache[path]) arrApplyLink(a, cache[path]);
+    else if (queried[kind].indexOf(path) !== -1) {
+      // Not in that app: keep the search link, and do not ask again this page.
+      delete a.dataset.arrKind;
+      delete a.dataset.arrPath;
+    }
+  });
 }
 
 // Title used for external lookups: the show for series/episodes, else the name.

@@ -5,12 +5,14 @@ commands dispatched through ``POST /api/v3/command``). The only differences are
 the resource name (movie/series) and the id field on the rescan command
 (``movieId``/``seriesId``), so one client covers both.
 
-The URL stored on the Settings page is the Movie Match "Open" link
-(``.../add/new?term=``), so :func:`normalize_base_url` derives the API root by
-dropping that suffix and the query string.
+The URL stored on the Settings page is normally the plain base URL
+(``http://host:7878``); older settings may still hold the Movie Match "Open"
+link (``.../add/new?term=``), so :func:`normalize_base_url` derives the API root
+by dropping that suffix and the query string.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -39,7 +41,10 @@ def normalize_base_url(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
         return ""
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError:  # a half-typed IPv6 host and the like: keep what we have
+        return raw.rstrip("/")
     path = parts.path.rstrip("/")
     if path.endswith("/add/new"):
         path = path[: -len("/add/new")]
@@ -177,6 +182,12 @@ def _settings_for(kind: str) -> tuple[str, str]:
     return config.settings.sonarr_url, config.settings.sonarr_api_key
 
 
+def base_url(kind: str) -> str:
+    """The configured base URL without the UI search suffix (``""`` if unset)."""
+    url, _ = _settings_for(kind)
+    return normalize_base_url(url)
+
+
 def _client(kind: str) -> ArrClient:
     url, key = _settings_for(kind)
     return ArrClient(kind, url, key)
@@ -297,3 +308,131 @@ async def sync_file(path: str, old_path: str = "") -> str | None:
             # Not configured, no mapping, or not in that app — all normal.
             log("Arr", "INFO", f"{kind.title()} sync skipped ({path}): {result.get('reason')}")
     return " ".join(errors) or None
+
+
+# ---- deep links -------------------------------------------------------------
+# The row "Open" menu links straight to a movie/series page when the item is in
+# Radarr/Sonarr, and to the app's search page otherwise. Resolving one movie is
+# a single tiny request (`?tmdbId=`), so answers are cached for an hour: a page
+# of rows costs one batch the first time and nothing afterwards. A miss is
+# cached too, so a renamed or removed movie is not re-queried on every render.
+
+_LINK_TTL = 60 * 60
+_MAX_LINKS = 250
+
+_link_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
+
+
+async def _movie_link(client: ArrClient, tmdb: str) -> str | None:
+    """The Radarr page URL for a TMDb id, or ``None`` when it is not in Radarr."""
+    key = ("radarr", client.base_url, tmdb)
+    now = time.monotonic()
+    cached = _link_cache.get(key)
+    if cached and now - cached[0] < _LINK_TTL:
+        return cached[1]
+    url = None
+    for item in await client.movie_by_tmdb(tmdb):
+        slug = str(item.get("titleSlug") or "").strip()
+        if slug:
+            url = f"{client.base_url}/movie/{slug}"
+            break
+    _link_cache[key] = (now, url)
+    return url
+
+
+def _clean(values) -> list[str]:
+    """Deduplicated non-empty strings, in order, capped at _MAX_LINKS."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+        if len(out) >= _MAX_LINKS:
+            break
+    return out
+
+
+async def movie_links(tmdbs) -> dict[str, str]:
+    """TMDb id -> Radarr movie page URL, for the ids that are in Radarr."""
+    if not configured("radarr"):
+        return {}
+    ids = _clean(tmdbs)
+    if not ids:
+        return {}
+    client = _client("radarr")
+    gate = asyncio.Semaphore(8)
+
+    async def one(tmdb: str) -> tuple[str, str | None]:
+        async with gate:
+            try:
+                return tmdb, await _movie_link(client, tmdb)
+            except ArrError as exc:
+                log("Arr", "WARN", f"Radarr link lookup failed ({tmdb}): {exc}")
+                return tmdb, None
+
+    results = await asyncio.gather(*(one(t) for t in ids))
+    return {t: url for t, url in results if url}
+
+
+async def series_links(paths) -> dict[str, str]:
+    """Jellyfin path -> Sonarr series page URL, for paths inside a known series."""
+    if not configured("sonarr"):
+        return {}
+    wanted = _clean(paths)
+    if not wanted:
+        return {}
+    maps = config.settings.path_maps
+    client = _client("sonarr")
+    try:
+        index = await _series_index(client)
+    except ArrError as exc:
+        log("Arr", "WARN", f"Sonarr link lookup failed: {exc}")
+        return {}
+    out: dict[str, str] = {}
+    for path in wanted:
+        mapped, matched = arr_mapping(path, maps, "sonarr")
+        if has_arr_mapping(maps, "sonarr") and not matched:
+            continue
+        series = _match_series(index, mapped) or {}
+        slug = str(series.get("titleSlug") or "").strip()
+        if slug:
+            out[path] = f"{client.base_url}/series/{slug}"
+    return out
+
+
+def _tmdb_for_path(path: str) -> str:
+    """The cached TMDb id for a Jellyfin path, or ``""`` (the cache is optional)."""
+    try:
+        from .jellyfin_id import row_for_path
+
+        row = row_for_path(path) or {}
+    except Exception:  # noqa: BLE001 — a missing cache just means no deep link
+        return ""
+    return str(row.get("tmdb") or "")
+
+
+async def movie_links_for_paths(paths) -> dict[str, str]:
+    """Jellyfin path -> Radarr movie page URL, for the paths that are movies in Radarr."""
+    if not configured("radarr"):
+        return {}
+    wanted = _clean(paths)
+    if not wanted:
+        return {}
+    tmdbs = {path: _tmdb_for_path(path) for path in wanted}
+    found = await movie_links(t for t in tmdbs.values() if t)
+    return {path: found[tmdb] for path, tmdb in tmdbs.items() if tmdb in found}
+
+
+async def links_for_paths(movie_paths, show_paths) -> dict[str, dict[str, str]]:
+    """Both link maps for one page of rows: ``{"radarr": {...}, "sonarr": {...}}``.
+
+    Movie rows are looked up by their cached TMDb id, series and episode rows by
+    the series folder their path lives in. The keys are the Jellyfin paths, so
+    the caller can patch each rendered row without knowing anything else.
+    """
+    movies, series = await asyncio.gather(
+        movie_links_for_paths(movie_paths), series_links(show_paths)
+    )
+    return {"radarr": movies, "sonarr": series}

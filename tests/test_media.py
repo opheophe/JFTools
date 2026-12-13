@@ -1,3 +1,5 @@
+import json
+
 import app.media as media
 from app.media import _image_ref, _image_refs, _item_details, _item_label
 
@@ -227,3 +229,93 @@ async def test_sync_deleted_reports_the_path_as_deleted(monkeypatch):
     assert fake.scans == [[]]
     assert fake.deleted == [["/Media/Movie.mkv"]]
     assert fake.refreshed == []
+
+
+# ---- the hover popup --------------------------------------------------------
+
+
+class _ItemClient:
+    """A Jellyfin client stand-in that returns one item."""
+
+    def __init__(self, item):
+        self.item = item
+
+    async def get_users(self):
+        return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+
+    async def get_item_any(self, item_id, fields, user_id):
+        return dict(self.item, Id=item_id)
+
+
+def _arr_configured(monkeypatch):
+    monkeypatch.setattr(media.config._settings, "radarr_url", "http://h:7878")
+    monkeypatch.setattr(media.config._settings, "radarr_api_key", "rk")
+    monkeypatch.setattr(media.config._settings, "sonarr_url", "http://h:8989")
+    monkeypatch.setattr(media.config._settings, "sonarr_api_key", "sk")
+    monkeypatch.setattr(media, "_any_user_id", "u1")
+
+
+async def test_api_item_links_a_movie_to_its_radarr_page(monkeypatch):
+    from app import arr
+
+    _arr_configured(monkeypatch)
+    item = {"Name": "2 Guns", "Type": "Movie", "Path": "/Filmer/2 Guns/a.mkv"}
+    monkeypatch.setattr(media, "get_client", lambda: _ItemClient(item))
+
+    async def fake_links(movies, shows):
+        assert movies == ["/Filmer/2 Guns/a.mkv"]
+        assert shows == []
+        return {"radarr": {"/Filmer/2 Guns/a.mkv": "http://h:7878/movie/136400"}, "sonarr": {}}
+
+    monkeypatch.setattr(arr, "links_for_paths", fake_links)
+
+    data = json.loads((await media.api_item("abc123", None, user="tester")).body)
+
+    assert data["radarr_url"] == "http://h:7878"
+    assert data["radarr_link"] == "http://h:7878/movie/136400"
+    assert data["sonarr_link"] == ""
+
+
+async def test_api_item_links_an_episode_to_its_sonarr_series(monkeypatch):
+    from app import arr
+
+    _arr_configured(monkeypatch)
+    item = {
+        "Name": "The British 'ave Come",
+        "Type": "Episode",
+        "SeriesName": "Blackadder",
+        "Path": "/Serier/Blackadder/Season 1/a.mkv",
+    }
+    monkeypatch.setattr(media, "get_client", lambda: _ItemClient(item))
+
+    async def fake_links(movies, shows):
+        assert shows == ["/Serier/Blackadder/Season 1/a.mkv"]
+        return {"radarr": {}, "sonarr": {shows[0]: "http://h:8989/series/blackadder"}}
+
+    monkeypatch.setattr(arr, "links_for_paths", fake_links)
+
+    data = json.loads((await media.api_item("abc123", None, user="tester")).body)
+
+    assert data["sonarr_url"] == "http://h:8989"
+    assert data["sonarr_link"] == "http://h:8989/series/blackadder"
+
+
+async def test_api_item_opens_even_when_the_arr_lookup_fails(monkeypatch):
+    from app import arr
+
+    _arr_configured(monkeypatch)
+    item = {"Name": "2 Guns", "Type": "Movie", "Path": "/Filmer/2 Guns/a.mkv"}
+    monkeypatch.setattr(media, "get_client", lambda: _ItemClient(item))
+
+    async def broken(movies, shows):
+        raise arr.ArrError("offline")
+
+    monkeypatch.setattr(arr, "links_for_paths", broken)
+
+    data = json.loads((await media.api_item("abc123", None, user="tester")).body)
+
+    assert data["ok"] is True
+    assert data["radarr_link"] == ""
+    # The client still has a base URL to build the search page from.
+    assert data["radarr_url"] == "http://h:7878"
+

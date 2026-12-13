@@ -373,6 +373,9 @@ def test_integrations_api_keys_persist_and_keep_blank(tmp_path, monkeypatch):
     cfg2 = Config()
     assert cfg2.settings.radarr_api_key == "radarr-key"
     assert cfg2.settings.sonarr_api_key == "sonarr-key"
+    # A legacy search link is stored as the plain app URL.
+    assert cfg2.settings.radarr_url == "http://h:7878"
+    assert cfg2.settings.sonarr_url == "http://h:8989"
 
     # A blank key keeps the stored value (it is never echoed to the page).
     cfg2.save_integrations("http://h:7878/add/new?term=", "", "", "")

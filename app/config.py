@@ -494,8 +494,13 @@ class Config:
     def save_integrations(
         self, radarr_url: str, sonarr_url: str, radarr_api_key: str = "", sonarr_api_key: str = ""
     ) -> None:
-        self._settings.radarr_url = radarr_url.strip()
-        self._settings.sonarr_url = sonarr_url.strip()
+        # Settings hold the plain app URL. A pasted legacy "…/add/new?term=" link
+        # is reduced to its base so both the API calls and the row "Open" links
+        # work from the same value.
+        from .arr import normalize_base_url
+
+        self._settings.radarr_url = normalize_base_url(radarr_url)
+        self._settings.sonarr_url = normalize_base_url(sonarr_url)
         # A blank key keeps the stored value (it is never echoed back to the
         # page), so a key can be saved without retyping it.
         if radarr_api_key.strip():
