@@ -29,15 +29,27 @@
 
 <section class="card">
   <h2>Integrations</h2>
-  <p class="muted">URL prefixes used by the Movie Match tab to open Radarr/Sonarr searches.</p>
+  <p class="muted">Radarr/Sonarr connection for Movie Match's "Open" links and rescan actions.</p>
   <form id="integrations-form" method="post" action="/settings/integrations">
     <label for="radarr_url">Radarr URL</label>
     <input type="text" id="radarr_url" name="radarr_url" value="{{ radarr_url }}"
            placeholder="http://host:7878/add/new?term=">
 
+    <label for="radarr_api_key">Radarr API key</label>
+    <input type="password" id="radarr_api_key" name="radarr_api_key" value=""
+           placeholder="{{ 'A key is already set' if radarr_api_key_is_set else 'Radarr → Settings → General → API Key' }}"
+           autocomplete="off">
+    <p class="hint">{{ "A key is already set — leave blank to keep it." if radarr_api_key_is_set else "No key set yet." }}</p>
+
     <label for="sonarr_url">Sonarr URL</label>
     <input type="text" id="sonarr_url" name="sonarr_url" value="{{ sonarr_url }}"
            placeholder="http://host:8989/add/new?term=">
+
+    <label for="sonarr_api_key">Sonarr API key</label>
+    <input type="password" id="sonarr_api_key" name="sonarr_api_key" value=""
+           placeholder="{{ 'A key is already set' if sonarr_api_key_is_set else 'Sonarr → Settings → General → API Key' }}"
+           autocomplete="off">
+    <p class="hint">{{ "A key is already set — leave blank to keep it." if sonarr_api_key_is_set else "No key set yet." }}</p>
 
     <div class="row">
       <button type="submit" class="primary">Save integrations</button>

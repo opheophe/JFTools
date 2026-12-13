@@ -31,6 +31,8 @@ async def settings_page(request: Request, user: str = Depends(require_login)):
             "username": config.resolved_username,
             "radarr_url": config.settings.radarr_url,
             "sonarr_url": config.settings.sonarr_url,
+            "radarr_api_key_is_set": bool(config.settings.radarr_api_key),
+            "sonarr_api_key_is_set": bool(config.settings.sonarr_api_key),
             "timezone": config.settings.timezone,
             "path_maps": config.settings.path_maps,
             "file_mgmt": config.settings.file_mgmt,
@@ -122,8 +124,10 @@ async def settings_integrations_save(
     user: str = Depends(require_login),
     radarr_url: str = Form(""),
     sonarr_url: str = Form(""),
+    radarr_api_key: str = Form(""),
+    sonarr_api_key: str = Form(""),
 ):
-    config.save_integrations(radarr_url, sonarr_url)
+    config.save_integrations(radarr_url, sonarr_url, radarr_api_key, sonarr_api_key)
     log("Jellyfin", "INFO", "Integration links saved")
     return _saved(request, "Integrations saved.")
 

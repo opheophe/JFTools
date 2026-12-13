@@ -335,3 +335,29 @@ def test_path_maps_sanitized_on_save(tmp_path, monkeypatch):
         ]
     )
     assert cfg.settings.path_maps == [{"from": "/Filmer", "to": "Z:\\Filmer"}]
+
+
+def test_integrations_api_keys_persist_and_keep_blank(tmp_path, monkeypatch):
+    monkeypatch.delenv("JFTOOLS_RADARR_API_KEY", raising=False)
+    monkeypatch.delenv("JFTOOLS_SONARR_API_KEY", raising=False)
+    monkeypatch.setenv("JFTOOLS_DATA_DIR", str(tmp_path))
+
+    cfg = Config()
+    cfg.save_integrations(
+        "http://h:7878/add/new?term=",
+        "http://h:8989/add/new?term=",
+        "radarr-key",
+        "sonarr-key",
+    )
+
+    cfg2 = Config()
+    assert cfg2.settings.radarr_api_key == "radarr-key"
+    assert cfg2.settings.sonarr_api_key == "sonarr-key"
+
+    # A blank key keeps the stored value (it is never echoed to the page).
+    cfg2.save_integrations("http://h:7878/add/new?term=", "", "", "")
+    assert cfg2.settings.radarr_api_key == "radarr-key"
+    assert cfg2.settings.sonarr_api_key == "sonarr-key"
+
+    # They travel with the settings export.
+    assert cfg2.export_settings()["radarr_api_key"] == "radarr-key"

@@ -184,6 +184,7 @@ values.
 | `JFTOOLS_COOKIE_SECURE` | Set `true` when serving over HTTPS. |
 | `JFTOOLS_DATA_DIR` | Where settings/state are persisted (`/data` in Docker). |
 | `JFTOOLS_RADARR_URL` / `JFTOOLS_SONARR_URL` | Default Radarr/Sonarr URLs for Movie Match's "Open" links. |
+| `JFTOOLS_RADARR_API_KEY` / `JFTOOLS_SONARR_API_KEY` | API keys for Radarr/Sonarr (Settings → General → API Key), used for rescan actions. Also editable in-app (Settings → Integrations). |
 | `JFTOOLS_TIMEZONE` / `TZ` | Time zone for logs and scheduled jobs (default `Europe/Stockholm`). |
 | `JFTOOLS_PATH_MAP` | Optional. Semicolon-separated `from=to` path mappings, e.g. `/Filmer=\\NAS\Filmer;/Ero=Z:\Ero`. Maps Jellyfin's container paths to paths this machine can open. Also editable in-app (Settings → Media paths). |
 | `JFTOOLS_OPENSUBTITLES_API_KEY` | Optional. OpenSubtitles API key (opensubtitles.com → Consumers) used by subtitle search/download. Also editable in-app. |

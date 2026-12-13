@@ -220,6 +220,8 @@ class Settings:
     password_hash: str = ""
     radarr_url: str = ""
     sonarr_url: str = ""
+    radarr_api_key: str = ""
+    sonarr_api_key: str = ""
     timezone: str = "Europe/Stockholm"
     path_maps: list[dict] = field(default_factory=list)
     file_mgmt: bool = False
@@ -304,6 +306,8 @@ class Config:
             jellyfin_api_key=_env("JELLYFIN_API_KEY", ""),
             radarr_url=_env("JFTOOLS_RADARR_URL", ""),
             sonarr_url=_env("JFTOOLS_SONARR_URL", ""),
+            radarr_api_key=_env("JFTOOLS_RADARR_API_KEY", ""),
+            sonarr_api_key=_env("JFTOOLS_SONARR_API_KEY", ""),
             timezone=_env("JFTOOLS_TIMEZONE", "Europe/Stockholm"),
             path_maps=_parse_path_map_env(_env("JFTOOLS_PATH_MAP", "")),
             opensubtitles_api_key=_env("JFTOOLS_OPENSUBTITLES_API_KEY", ""),
@@ -330,6 +334,10 @@ class Config:
                     settings.radarr_url = data["radarr_url"]
                 if data.get("sonarr_url"):
                     settings.sonarr_url = data["sonarr_url"]
+                if data.get("radarr_api_key"):
+                    settings.radarr_api_key = data["radarr_api_key"]
+                if data.get("sonarr_api_key"):
+                    settings.sonarr_api_key = data["sonarr_api_key"]
                 if data.get("timezone"):
                     settings.timezone = data["timezone"]
                 if "path_maps" in data:
@@ -407,6 +415,8 @@ class Config:
             "password_hash": s.password_hash,
             "radarr_url": s.radarr_url,
             "sonarr_url": s.sonarr_url,
+            "radarr_api_key": s.radarr_api_key,
+            "sonarr_api_key": s.sonarr_api_key,
             "timezone": s.timezone,
             "path_maps": s.path_maps,
             "file_mgmt": s.file_mgmt,
@@ -474,9 +484,17 @@ class Config:
             self._settings.password_hash = hash_password(new_password)
         self._persist()
 
-    def save_integrations(self, radarr_url: str, sonarr_url: str) -> None:
+    def save_integrations(
+        self, radarr_url: str, sonarr_url: str, radarr_api_key: str = "", sonarr_api_key: str = ""
+    ) -> None:
         self._settings.radarr_url = radarr_url.strip()
         self._settings.sonarr_url = sonarr_url.strip()
+        # A blank key keeps the stored value (it is never echoed back to the
+        # page), so a key can be saved without retyping it.
+        if radarr_api_key.strip():
+            self._settings.radarr_api_key = radarr_api_key.strip()
+        if sonarr_api_key.strip():
+            self._settings.sonarr_api_key = sonarr_api_key.strip()
         self._persist()
 
     def save_timezone(self, timezone: str) -> None:
@@ -614,6 +632,8 @@ class Config:
         "password_hash",
         "radarr_url",
         "sonarr_url",
+        "radarr_api_key",
+        "sonarr_api_key",
         "timezone",
         "path_maps",
         "file_mgmt",
