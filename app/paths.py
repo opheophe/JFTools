@@ -100,6 +100,86 @@ def resolve_local_path(path: str, path_maps: list[dict] | None = None) -> str:
     return _apply(path, src, dst)
 
 
+def _apply_posix(path: str, src: str, dst: str) -> str:
+    """Like :func:`_apply` but always POSIX separators.
+
+    Radarr/Sonarr run in Linux containers, so their paths are always forward
+    slash regardless of the host JFTools runs on.
+    """
+    src_norm = _norm(src)
+    rest = _norm(path)[len(src_norm):]
+    return _norm(dst) + rest
+
+
+def arr_mapping(
+    path: str, path_maps: list[dict] | None, key: str
+) -> tuple[str, bool]:
+    """Map ``path`` to the path Radarr/Sonarr see, plus whether a rule matched.
+
+    Only mappings with a non-empty ``key`` participate. When nothing matches
+    the input is returned unchanged (a server whose containers mount the same
+    folders as Jellyfin works without a dedicated mapping), but ``matched`` is
+    then ``False`` so callers can tell the two cases apart.
+    """
+    src, dst = _best_mapping(path, path_maps, key)
+    if src is None:
+        return _norm(path), False
+    return _apply_posix(path, src, dst), True
+
+
+def has_arr_mapping(path_maps: list[dict] | None, key: str) -> bool:
+    """True when at least one mapping carries the ``key`` (radarr/sonarr) path."""
+    return any(
+        isinstance(m, dict) and bool(str(m.get(key) or "").strip())
+        for m in (path_maps or [])
+    )
+
+
+def resolve_radarr_path(path: str, path_maps: list[dict] | None = None) -> str:
+    """Map ``path`` to the path Radarr sees (POSIX separators)."""
+    mapped, _ = arr_mapping(path, path_maps, "radarr")
+    return mapped
+
+
+def resolve_sonarr_path(path: str, path_maps: list[dict] | None = None) -> str:
+    """Map ``path`` to the path Sonarr sees (POSIX separators)."""
+    mapped, _ = arr_mapping(path, path_maps, "sonarr")
+    return mapped
+
+
+def resolve_jellyfin_path(path: str, path_maps: list[dict] | None = None) -> str:
+    """Map a local path back to the path Jellyfin reports.
+
+    The File browser shows this machine's paths (mapping ``to``); syncs need the
+    Jellyfin form instead. The reverse of :func:`resolve_path`: the longest
+    matching ``to`` prefix is replaced with ``from``. Unchanged when nothing
+    matches (the two sides may already be identical).
+    """
+    if not path or not path_maps:
+        return _norm(path)
+    p = _norm(path)
+    windows = _is_windows()
+    best_src, best_dst, best_len = None, None, -1
+    for m in path_maps:
+        if not isinstance(m, dict):
+            continue
+        dst = str(m.get("to") or "").strip()
+        src = str(m.get("from") or "").strip()
+        if not dst or not src:
+            continue
+        d = _norm(dst)
+        if windows:
+            pp, dd = p.casefold(), d.casefold()
+        else:
+            pp, dd = p, d
+        if pp == dd or (dd and pp.startswith(dd + "/")):
+            if len(d) > best_len:
+                best_len, best_src, best_dst = len(d), src, dst
+    if best_src is None:
+        return _norm(path)
+    return _norm(best_src) + _norm(path)[len(_norm(best_dst)):]
+
+
 def folder_of(path: str, is_dir: bool = False) -> str:
     """The folder holding ``path``.
 

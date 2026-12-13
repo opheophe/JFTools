@@ -359,3 +359,20 @@ def test_rename_cached_path_updates_the_cached_row(tmp_path, monkeypatch):
     assert row["file"] == "e1.mkv"
     assert jid._state["rows"][1]["path"] == "/Serier/Show/e2.mkv"
     assert jid.rename_cached_path("/Serier/Show/missing.mp4", "/x.mkv") is False
+
+
+def test_remove_cached_path_drops_only_the_deleted_row(tmp_path, monkeypatch):
+    monkeypatch.setattr(jid, "_ID_FILE", tmp_path / "jellyfin_id.json")
+    monkeypatch.setattr(jid, "_state", {
+        "rows": [
+            {"path": "/Serier/Show/e1.mkv"},
+            {"path": "/Serier/Show/e2.mkv"},
+        ],
+        "marks": set(),
+        "favorites": {},
+        "last_sync": None,
+    })
+
+    assert jid.remove_cached_path("/Serier/Show/e1.mkv") is True
+    assert [r["path"] for r in jid._state["rows"]] == ["/Serier/Show/e2.mkv"]
+    assert jid.remove_cached_path("/Serier/Show/nope.mkv") is False

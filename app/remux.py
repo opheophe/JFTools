@@ -433,7 +433,7 @@ async def internal_remux(
 
         jellyfin = await sync_path(new_path, row.get("id") or "", old_path=path if renamed else "")
         if jellyfin:
-            log("Search", "WARN", f"Jellyfin sync after remux failed: {jellyfin}")
+            log("Search", "WARN", f"Sync after remux failed: {jellyfin}")
 
         name = os.path.basename(final)
         message = f"Remuxed {name}." if not renamed else f"Remuxed and saved as {name}."

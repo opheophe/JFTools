@@ -645,14 +645,14 @@ async def api_files_rename(
 
         jellyfin = await sync_path(new_path, item_id, old_path=path)
         if jellyfin:
-            log("Files", "WARN", f"Jellyfin sync after rename failed: {jellyfin}")
+            log("Files", "WARN", f"Sync after rename failed: {jellyfin}")
 
     detail = f"{src_name} → {dst_name}."
     count = len(result["subtitles"])
     if count:
         detail += f" {count} subtitle file{'s' if count != 1 else ''} renamed."
     if jellyfin:
-        detail += f" Jellyfin warning: {jellyfin}."
+        detail += f" Sync warning: {jellyfin}."
     notifications.publish(
         "warning" if jellyfin else "success",
         "File rename complete with warning" if jellyfin else "File renamed",
@@ -704,7 +704,7 @@ def api_files_move(
 
 
 @router.post("/api/files/delete")
-def api_files_delete(
+async def api_files_delete(
     path: str = Form(""),
     user: str = Depends(require_login),
     x_jftools: str = Header(default=""),
@@ -715,19 +715,35 @@ def api_files_delete(
     roots = browser_roots()
     if not roots:
         return JSONResponse({"ok": False, "error": "No media folders found."}, status_code=403)
-    result = delete_entry(path, roots)
-    if result["ok"]:
-        log("Files", "WARN", f"Deleted: {result['src']}")
-        _publish_file_result(
-            "delete",
-            result,
-            user,
-            detail=f"Deleted {os.path.basename(result['src'])}.",
-        )
-        return JSONResponse({"ok": True, "message": "Deleted."})
-    log("Files", "WARN", f"Delete refused ({result.get('error')}): {path}")
-    _publish_file_result("delete", result, user, detail=path)
-    return _mutation_error(result)
+    result = await asyncio.to_thread(delete_entry, path, roots)
+    if not result["ok"]:
+        log("Files", "WARN", f"Delete refused ({result.get('error')}): {path}")
+        _publish_file_result("delete", result, user, detail=path)
+        return _mutation_error(result)
+
+    log("Files", "WARN", f"Deleted: {result['src']}")
+
+    # The file is gone: drop its cached row and tell Jellyfin/Radarr/Sonarr.
+    sync_err = None
+    try:
+        from .jellyfin_id import remove_cached_path
+        from .media import sync_deleted
+        from .paths import resolve_jellyfin_path
+
+        jf_path = resolve_jellyfin_path(path, config.settings.path_maps)
+        remove_cached_path(jf_path)
+        sync_err = await sync_deleted(jf_path)
+        if sync_err:
+            log("Files", "WARN", f"Sync after delete failed: {sync_err}")
+    except Exception as exc:  # noqa: BLE001 — the file is already gone
+        sync_err = str(exc) or exc.__class__.__name__
+        log("Files", "WARN", f"Sync after delete failed: {sync_err}")
+
+    detail = f"Deleted {os.path.basename(result['src'])}."
+    if sync_err:
+        detail += f" Sync warning: {sync_err}."
+    _publish_file_result("delete", result, user, detail=detail)
+    return JSONResponse({"ok": True, "message": "Deleted.", "sync": sync_err})
 
 
 @router.post("/api/files/mkdir")

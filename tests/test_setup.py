@@ -321,6 +321,26 @@ def test_path_maps_keep_the_optional_local_path(tmp_path, monkeypatch):
     ]
 
 
+def test_path_maps_keep_the_radarr_and_sonarr_paths(tmp_path, monkeypatch):
+    monkeypatch.delenv("JFTOOLS_PATH_MAP", raising=False)
+    monkeypatch.setenv("JFTOOLS_DATA_DIR", str(tmp_path))
+
+    cfg = Config()
+    cfg.save_path_maps(
+        [
+            {"from": "/Filmer", "to": "Z:\\Filmer", "radarr": "/movies"},
+            {"from": "/Serier", "to": "Z:\\Serier", "sonarr": "/tv"},
+            # Blank arr paths are omitted.
+            {"from": "/Nytt", "to": "Z:\\Nytt", "radarr": "  ", "sonarr": ""},
+        ]
+    )
+    assert cfg.settings.path_maps == [
+        {"from": "/Filmer", "to": "Z:\\Filmer", "radarr": "/movies"},
+        {"from": "/Serier", "to": "Z:\\Serier", "sonarr": "/tv"},
+        {"from": "/Nytt", "to": "Z:\\Nytt"},
+    ]
+
+
 def test_path_maps_sanitized_on_save(tmp_path, monkeypatch):
     monkeypatch.delenv("JFTOOLS_PATH_MAP", raising=False)
     monkeypatch.setenv("JFTOOLS_DATA_DIR", str(tmp_path))

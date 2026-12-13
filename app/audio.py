@@ -384,7 +384,7 @@ async def internal_execute(
 
         jellyfin = await sync_path(path, row.get("id") or "")
         if jellyfin:
-            log("Search", "WARN", f"Jellyfin sync after track edit failed: {jellyfin}")
+            log("Search", "WARN", f"Sync after track edit failed: {jellyfin}")
 
         bits = []
         if deleted_set:
@@ -405,7 +405,7 @@ async def internal_execute(
         log("Search", "INFO", f"{message} ({os.path.basename(local)})")
         detail = f"{os.path.basename(local)} — {message}"
         if jellyfin:
-            detail += f" Jellyfin warning: {jellyfin}."
+            detail += f" Sync warning: {jellyfin}."
         notification_id = notifications.publish(
             "warning" if (jellyfin or file_errors) else "success",
             "Track edit complete with warning" if (jellyfin or file_errors) else "Track edit complete",
@@ -574,13 +574,13 @@ async def audio_delete(
 
         jellyfin = await sync_path(path, row.get("id") or "")
         if jellyfin:
-            log("Search", "WARN", f"Jellyfin sync after audio delete failed: {jellyfin}")
+            log("Search", "WARN", f"Sync after audio delete failed: {jellyfin}")
 
         label = track.get("name") or "audio track"
         log("Search", "INFO", f"Deleted {label} from {os.path.basename(local)}")
         detail = f"{os.path.basename(local)} — Deleted {label}."
         if jellyfin:
-            detail += f" Jellyfin warning: {jellyfin}."
+            detail += f" Sync warning: {jellyfin}."
         notification_id = notifications.publish(
             "warning" if jellyfin else "success",
             "Audio delete complete with warning" if jellyfin else "Audio delete complete",

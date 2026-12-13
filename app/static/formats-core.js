@@ -28,6 +28,7 @@
 
 const FO = {
   rows: [], jellyfin: "", radarr: "", sonarr: "",
+  arr: { radarr: false, sonarr: false }, fileMgmt: false,
   fetched: false, page: 1, sort: { col: "playback", dir: -1 },
   loadedAt: 0, loading: false,
   filters: {

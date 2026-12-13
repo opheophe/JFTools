@@ -206,6 +206,9 @@ async def api_libraries(request: Request, user: str = Depends(require_login)):
             "jellyfin_url": config.settings.jellyfin_url,
             "radarr_url": config.settings.radarr_url,
             "sonarr_url": config.settings.sonarr_url,
+            "radarr_ready": bool(config.settings.radarr_url and config.settings.radarr_api_key),
+            "sonarr_ready": bool(config.settings.sonarr_url and config.settings.sonarr_api_key),
+            "file_mgmt": config.settings.file_mgmt,
         }
     )
 

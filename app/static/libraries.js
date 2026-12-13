@@ -3,6 +3,7 @@
 // Jellyfin/Radarr/Sonarr base URLs for the row action pills (Open ▾, Sync ▾).
 // Empty until /api/libraries answers; the pills then render without those links.
 let libUrls = { jellyfin: "", radarr: "", sonarr: "" };
+let libCaps = { radarr: false, sonarr: false, fileMgmt: false };
 
 function setUpdated(lastSync, fetching, error) {
   renderSyncLabel("lib-updated", { lastSync, fetching, error });
@@ -36,6 +37,11 @@ async function loadLibraries() {
       jellyfin: data.jellyfin_url || "",
       radarr: data.radarr_url || "",
       sonarr: data.sonarr_url || "",
+    };
+    libCaps = {
+      radarr: !!data.radarr_ready,
+      sonarr: !!data.sonarr_ready,
+      fileMgmt: !!data.file_mgmt,
     };
     renderRecent(data.recent || []);
     setUpdated(data.last_sync, data.fetching, data.fetch_error);
@@ -106,7 +112,12 @@ function renderRecent(items) {
     tr.appendChild(nameTd);
     tr.appendChild(el("td", { class: "muted", text: it.type }));
     tr.appendChild(el("td", { class: "muted", text: it.year || "—" }));
-    tr.appendChild(rowActions(it, { urls: libUrls, google: true }));
+    tr.appendChild(rowActions(it, {
+      urls: libUrls,
+      arr: { radarr: libCaps.radarr, sonarr: libCaps.sonarr },
+      fileMgmt: libCaps.fileMgmt,
+      google: true,
+    }));
     body.appendChild(tr);
     if (it.id) registerPopup(nameTd, { key: it.id, itemId: it.id });
   });

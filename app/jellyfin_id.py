@@ -120,12 +120,32 @@ def rename_cached_path(old_path: str, new_path: str) -> bool:
     return changed
 
 
+def remove_cached_path(path: str) -> bool:
+    """Drop the cached row for a file that was deleted on disk."""
+    before = len(_state["rows"])
+    _state["rows"] = [r for r in _state["rows"] if r.get("path") != path]
+    changed = len(_state["rows"]) != before
+    if changed:
+        _save_state()
+    return changed
+
+
 def item_id_for_path(path: str) -> str:
     """The cached Jellyfin item id for a library path, or ``""`` when unknown."""
     for row in _state["rows"]:
         if row.get("path") == path:
             return str(row.get("id") or "")
     return ""
+
+
+def row_for_path(path: str) -> dict | None:
+    """The cached row for a library path, or ``None`` when unknown."""
+    if not path:
+        return None
+    for row in _state["rows"]:
+        if row.get("path") == path:
+            return row
+    return None
 
 
 def _keep_probed_formats(previous: list[dict], fresh: list[dict]) -> None:
@@ -355,6 +375,9 @@ async def jellyfin_id_items(request: Request, user: str = Depends(require_login)
             "jellyfin_url": config.settings.jellyfin_url,
             "radarr_url": config.settings.radarr_url,
             "sonarr_url": config.settings.sonarr_url,
+            "radarr_ready": bool(config.settings.radarr_url and config.settings.radarr_api_key),
+            "sonarr_ready": bool(config.settings.sonarr_url and config.settings.sonarr_api_key),
+            "file_mgmt": config.settings.file_mgmt,
             # Fresh flags from the stored tracks, matching the current
             # Settings preferred languages without waiting for a rescan.
             "scans": scans_map(preferred),

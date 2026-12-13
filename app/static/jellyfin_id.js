@@ -2,6 +2,7 @@
 
 const ID = {
   rows: [], marks: new Set(), jellyfin: "", radarr: "", sonarr: "",
+  arr: { radarr: false, sonarr: false }, fileMgmt: false,
   fetched: false, page: 1, sort: { col: null, dir: 1 },
   filters: { lib: [], type: [], ok: [], match: [], ymatch: [], file: "", jf: "" },
   ms: {},
@@ -42,6 +43,8 @@ function idInRanges(score, ranges) {
 function idBuildActions(r) {
   return rowActions(r, {
     urls: { jellyfin: ID.jellyfin, radarr: ID.radarr, sonarr: ID.sonarr },
+    arr: ID.arr,
+    fileMgmt: ID.fileMgmt,
     google: true,
   });
 }
@@ -288,6 +291,8 @@ async function idLoad() {
     ID.jellyfin = data.jellyfin_url || "";
     ID.radarr = data.radarr_url || "";
     ID.sonarr = data.sonarr_url || "";
+    ID.arr = { radarr: !!data.radarr_ready, sonarr: !!data.sonarr_ready };
+    ID.fileMgmt = !!data.file_mgmt;
     ID.fetched = !!data.fetched;
     document.getElementById("id-sync-age").textContent = fmtAgo(data.last_sync);
     populateOptions();

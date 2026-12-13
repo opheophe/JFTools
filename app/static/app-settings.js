@@ -460,6 +460,18 @@ function bindPathMaps() {
       value: (m && m.local) || "",
       title: "Optional: the same folder as other apps on this machine (Subber) see it",
     });
+    const radarrInput = el("input", {
+      type: "text",
+      placeholder: "/movies",
+      value: (m && m.radarr) || "",
+      title: "Optional: the same folder as Radarr sees it (inside its container)",
+    });
+    const sonarrInput = el("input", {
+      type: "text",
+      placeholder: "/tv",
+      value: (m && m.sonarr) || "",
+      title: "Optional: the same folder as Sonarr sees it (inside its container)",
+    });
     const testBtn = el("button", { type: "button", text: "Test" });
     const testOut = el("span", { class: "path-test" });
     const rmBtn = el("button", { type: "button", class: "btn-danger", text: "Remove" });
@@ -504,6 +516,10 @@ function bindPathMaps() {
     div.appendChild(toInput);
     div.appendChild(el("span", { class: "path-arrow", text: "→" }));
     div.appendChild(localInput);
+    div.appendChild(el("span", { class: "path-arrow", text: "→" }));
+    div.appendChild(radarrInput);
+    div.appendChild(el("span", { class: "path-arrow", text: "→" }));
+    div.appendChild(sonarrInput);
     div.appendChild(testBtn);
     div.appendChild(testOut);
     div.appendChild(rmBtn);
@@ -523,13 +539,15 @@ function bindPathMaps() {
         from: inputs[0].value.trim(),
         to: inputs[1].value.trim(),
         local: inputs[2].value.trim(),
+        radarr: inputs[3].value.trim(),
+        sonarr: inputs[4].value.trim(),
       });
     });
     return out;
   }
 
   addBtn.addEventListener("click", () => {
-    maps.push({ from: "", to: "", local: "" });
+    maps.push({ from: "", to: "", local: "", radarr: "", sonarr: "" });
     render();
   });
 
@@ -559,7 +577,7 @@ function bindPathMaps() {
         }
         // Keep whatever is typed already (drop fully empty rows), then fill the
         // Jellyfin and machine paths from the library so the rows are saveable.
-        maps = readRows().filter((m) => m.from || m.to || m.local);
+        maps = readRows().filter((m) => m.from || m.to || m.local || m.radarr || m.sonarr);
         const index = new Map(maps.map((m, i) => [m.from, i]));
         let added = 0;
         let filled = 0;
@@ -568,7 +586,7 @@ function bindPathMaps() {
             const row = maps[index.get(loc)];
             if (!row.to) { row.to = loc; filled += 1; }
           } else {
-            maps.push({ from: loc, to: loc, local: "" });
+            maps.push({ from: loc, to: loc, local: "", radarr: "", sonarr: "" });
             index.set(loc, maps.length - 1);
             added += 1;
           }
@@ -599,7 +617,9 @@ function bindPathMaps() {
       const from = inputs[0].value.trim();
       const to = inputs[1].value.trim();
       const local = inputs[2].value.trim();
-      if (from && to) collected.push({ from: from, to: to, local: local });
+      const radarr = inputs[3].value.trim();
+      const sonarr = inputs[4].value.trim();
+      if (from && to) collected.push({ from: from, to: to, local: local, radarr: radarr, sonarr: sonarr });
     });
     showSpinner(resultEl);
     try {

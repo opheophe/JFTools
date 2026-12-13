@@ -3,7 +3,17 @@ import pytest
 
 from app.config import config
 from app.main import app
-from app.paths import display_path, folder_of, resolve_local_path, resolve_path
+from app.paths import (
+    arr_mapping,
+    display_path,
+    folder_of,
+    has_arr_mapping,
+    resolve_jellyfin_path,
+    resolve_local_path,
+    resolve_path,
+    resolve_radarr_path,
+    resolve_sonarr_path,
+)
 from app.web import require_login
 
 
@@ -145,6 +155,47 @@ def test_display_path_uses_windows_separators_for_windows_paths():
     assert display_path("Z:/Filmer/Movie") == "Z:\\Filmer\\Movie"
     assert display_path("/media/Filmer/Movie") == "/media/Filmer/Movie"
     assert display_path("") == ""
+
+
+def test_arr_mapping_uses_the_radarr_or_sonarr_prefix(posix):
+    maps = [
+        {"from": "/Filmer", "to": "/media/Filmer", "radarr": "/movies"},
+        {"from": "/Serier", "to": "/media/Serier", "sonarr": "/tv"},
+    ]
+    assert resolve_radarr_path("/Filmer/2 Guns (2013)/a.mkv", maps) == "/movies/2 Guns (2013)/a.mkv"
+    assert resolve_sonarr_path("/Serier/Show/Season 1/a.mkv", maps) == "/tv/Show/Season 1/a.mkv"
+
+
+def test_arr_mapping_reports_whether_a_rule_matched(posix):
+    maps = [{"from": "/Filmer", "to": "/media/Filmer", "radarr": "/movies"}]
+    mapped, matched = arr_mapping("/Filmer/x.mkv", maps, "radarr")
+    assert (mapped, matched) == ("/movies/x.mkv", True)
+    # No sonarr rule: unchanged, but not "matched".
+    mapped, matched = arr_mapping("/Filmer/x.mkv", maps, "sonarr")
+    assert (mapped, matched) == ("/Filmer/x.mkv", False)
+
+
+def test_arr_mapping_is_posix_even_on_windows(monkeypatch):
+    monkeypatch.setattr("app.paths._is_windows", lambda: True)
+    maps = [{"from": "/Filmer", "to": "Z:\\Filmer", "radarr": "/movies"}]
+    assert resolve_radarr_path("/Filmer/a.mkv", maps) == "/movies/a.mkv"
+
+
+def test_has_arr_mapping_detects_configured_keys(posix):
+    assert has_arr_mapping([{"from": "/F", "to": "/t", "radarr": "/movies"}], "radarr") is True
+    assert has_arr_mapping([{"from": "/F", "to": "/t"}], "radarr") is False
+    assert has_arr_mapping([], "sonarr") is False
+
+
+def test_resolve_jellyfin_path_maps_a_local_path_back(posix):
+    maps = [{"from": "/Filmer", "to": "/media/Filmer"}]
+    assert resolve_jellyfin_path("/media/Filmer/Movie/a.mkv", maps) == "/Filmer/Movie/a.mkv"
+    # A Jellyfin path is returned unchanged (no "to" prefix matches).
+    assert resolve_jellyfin_path("/Filmer/Movie/a.mkv", maps) == "/Filmer/Movie/a.mkv"
+
+
+def test_resolve_jellyfin_path_returns_input_without_maps(posix):
+    assert resolve_jellyfin_path("/Filmer/a.mkv", None) == "/Filmer/a.mkv"
 
 
 async def test_folder_endpoint_returns_a_files_parent(monkeypatch):

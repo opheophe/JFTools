@@ -282,17 +282,21 @@ services:
 **2. JFTools runs elsewhere (e.g. Windows, or with different mounts).** Add a
 mapping per library on the **Settings → Media paths** page: the **Jellyfin path**,
 the **path on this machine**, and optionally the **local path** that other apps
-on this machine see (used by **Queue in Subber**).
+on this machine see (used by **Queue in Subber**), plus the **Radarr path** /
+**Sonarr path** the same folder uses inside those apps' containers (used by the
+row menu's **Sync → Sync Radarr / Sync Sonarr** and by the automatic rescan after
+a rename, delete or subtitle change).
 
 ```
-/Filmer  →  Z:\Filmer  →  \\Nasse\Media\-{( Filmer
+/Filmer  →  Z:\Filmer  →  \\Nasse\Media\-{( Filmer  →  /movies
+/Serier  →  Z:\Serier  →  \\Nasse\Media\-{( Serier  →  /tv
 ```
 
 Click **Fill with library paths** to add your libraries (the Jellyfin and machine
 paths start as the library path); then adjust the machine path and add the local
-path where needed, and **Save**. The same machine mappings can be supplied
-headless via `JFTOOLS_PATH_MAP` (`/Filmer=\\NAS\Filmer;/Ero=Z:\Ero`); the local
-path is configured in-app only.
+and Radarr/Sonarr paths where needed, and **Save**. The same machine mappings can
+be supplied headless via `JFTOOLS_PATH_MAP` (`/Filmer=\\NAS\Filmer;/Ero=Z:\Ero`);
+the local and Radarr/Sonarr paths are configured in-app only.
 
 Notes:
 - **Remote browsing:** a web page cannot open Explorer on the device viewing it.

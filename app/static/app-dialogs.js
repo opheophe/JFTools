@@ -215,6 +215,89 @@ function openRenameDialog(r) {
     .catch(() => {});
 }
 
+// Delete a single file from a row's File menu: confirm, delete on the server,
+// then let the server sync Jellyfin/Radarr/Sonarr.
+function openDeleteDialog(r) {
+  if (!r || !r.path || r.type === "Series") return;
+  const name = String(r.file || r.path).replace(/^.*[\\/]/, "");
+
+  const back = el("div", { class: "fb-modal-back" });
+  const box = el("div", {
+    class: "fb-modal rename-dialog",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-labelledby": "delete-dialog-title",
+    tabindex: "-1",
+  });
+  const close = () => {
+    back.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+
+  box.appendChild(el("h3", { id: "delete-dialog-title", text: "Delete file" }));
+  box.appendChild(el("p", {
+    class: "muted",
+    text: "This deletes \"" + name + "\" permanently and cannot be undone.",
+  }));
+  const status = el("div", { class: "rename-status error", hidden: "hidden" });
+  box.appendChild(status);
+
+  const row = el("div", { class: "row" });
+  const cancel = el("button", { type: "button", text: "Cancel" });
+  const ok = el("button", { type: "button", class: "btn-danger", text: "Delete permanently" });
+  row.appendChild(cancel);
+  row.appendChild(ok);
+  box.appendChild(row);
+
+  back.appendChild(box);
+  document.body.appendChild(back);
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+
+  const setBusy = (busy) => {
+    cancel.disabled = busy;
+    ok.disabled = busy;
+    ok.textContent = busy ? "Deleting…" : "Delete permanently";
+  };
+  const submit = async () => {
+    setBusy(true);
+    let data;
+    try {
+      data = await requestJSON("/api/files/delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-JFTools": "1",
+        },
+        body: "path=" + encodeURIComponent(r.path),
+      });
+    } catch (err) {
+      data = { ok: false, error: "Could not reach the server." };
+    }
+    if (!data || !data.ok) {
+      setBusy(false);
+      status.hidden = false;
+      status.textContent = (data && data.error) || "Delete failed.";
+      return;
+    }
+    close();
+    if (window.jfNotify) {
+      window.jfNotify({
+        kind: "success", title: "File deleted", message: name,
+        source: "Files", timeout: 6000,
+      });
+    }
+    if (window.jfNotifications) window.jfNotifications.checkNow();
+    if (window.subdlRefresh) window.subdlRefresh();
+    else window.setTimeout(() => window.location.reload(), 1200);
+  };
+
+  cancel.addEventListener("click", close);
+  ok.addEventListener("click", submit);
+  ok.focus();
+}
+
 // Remux a row's video into a fresh MKV. The server copies every stream into a
 // temporary file, probes the copy and only then swaps it in (app/remux.py), so
 // a failed copy leaves the original alone. Non-MKV files are renamed to .mkv.

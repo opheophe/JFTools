@@ -32,9 +32,10 @@ def _env(name: str, default: str = "") -> str:
 def _sanitize_path_maps(value) -> list[dict]:
     """Normalise raw path-map input into {"from", "to", "local"?} entries.
 
-    ``local`` is optional: the path other apps on this machine (Subber) use for
-    the same folder. It is omitted when blank so old settings files keep their
-    shape.
+    ``local`` is the path other apps on this machine (Subber) use for the same
+    folder; ``radarr`` / ``sonarr`` are the same folder as Radarr/Sonarr see it
+    (inside their containers). All three are optional and omitted when blank so
+    old settings files keep their shape.
     """
     out: list[dict] = []
     if not isinstance(value, list):
@@ -49,6 +50,12 @@ def _sanitize_path_maps(value) -> list[dict]:
             local = str(m.get("local") or "").strip()
             if local:
                 entry["local"] = local
+            radarr = str(m.get("radarr") or "").strip()
+            if radarr:
+                entry["radarr"] = radarr
+            sonarr = str(m.get("sonarr") or "").strip()
+            if sonarr:
+                entry["sonarr"] = sonarr
             out.append(entry)
     return out
 

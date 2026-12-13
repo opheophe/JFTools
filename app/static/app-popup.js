@@ -288,6 +288,23 @@ async function resyncJellyfin(path, itemId) {
   }
 }
 
+// Ask Radarr or Sonarr to rescan one movie/series for a single file path.
+async function resyncArr(path, kind) {
+  const label = kind === "radarr" ? "Radarr" : "Sonarr";
+  try {
+    const body = "kind=" + encodeURIComponent(kind) + "&path=" + encodeURIComponent(path);
+    const data = await postJSON("/api/arr/rescan", body);
+    return data.ok
+      ? { ok: true, text: label + " rescan started" }
+      : { ok: false, text: data.error || (label + " rescan failed") };
+  } catch (err) {
+    return { ok: false, text: label + " rescan failed" };
+  }
+}
+
+function resyncRadarr(path) { return resyncArr(path, "radarr"); }
+function resyncSonarr(path) { return resyncArr(path, "sonarr"); }
+
 // A media rescan updates the server-side store, so mirror the fresh entry into
 // the page's data: the Subtitles and Audio columns then show it straight away
 // instead of waiting for a reload (SE comes from search.js and is absent on the
@@ -333,20 +350,25 @@ async function resyncOne(node, path, run, busyText) {
 }
 
 // The Sync pill: every target, each marked so a failure is visible.
-async function resyncBoth(node, path, itemId) {
+async function resyncBoth(node, r, arr) {
+  const path = r && r.path;
   if (!path || node.dataset.busy) return;
   node.dataset.busy = "1";
   const prev = node.textContent;
   node.textContent = "Syncing…";
-  const [lib, jellyfin, tracks] = await Promise.all([
-    resyncLibrary(path), resyncJellyfin(path, itemId), resyncTracks(path),
-  ]);
-  const mark = (r) => (r.ok ? "✓" : "✗");
-  node.textContent = mark(lib) + " Library · " + mark(jellyfin) + " Jellyfin · " +
-    mark(tracks) + " Tracks";
-  node.title = "Jellyfin library: " + lib.text +
-    " · Jellyfin sync: " + jellyfin.text +
-    " · Subtitles & audio: " + tracks.text;
+  const targets = [
+    ["Library", resyncLibrary(path)],
+    ["Jellyfin", resyncJellyfin(path, r.id)],
+    ["Tracks", resyncTracks(path)],
+  ];
+  const isMovie = r.type === "Movie" || r.type === "Video";
+  const isTv = r.type === "Series" || r.type === "Episode";
+  if (isMovie && arr.radarr) targets.push(["Radarr", resyncRadarr(path)]);
+  if (isTv && arr.sonarr) targets.push(["Sonarr", resyncSonarr(path)]);
+  const results = await Promise.all(targets.map((t) => t[1]));
+  const mark = (res) => (res.ok ? "✓" : "✗");
+  node.textContent = results.map((res, i) => mark(res) + " " + targets[i][0]).join(" · ");
+  node.title = targets.map((t, i) => t[0] + ": " + results[i].text).join(" · ");
   setTimeout(() => {
     node.textContent = prev;
     node.title = "";

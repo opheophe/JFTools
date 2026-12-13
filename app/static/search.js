@@ -2,6 +2,7 @@
 
 const SE = {
   rows: [], jellyfin: "", radarr: "", sonarr: "",
+  arr: { radarr: false, sonarr: false }, fileMgmt: false,
   scans: {}, subtitlesOk: new Set(),
   fetched: false, page: 1, sort: { col: null, dir: 1 },
   focus: null,
@@ -199,6 +200,8 @@ function seBuildActions(r) {
   // Same pill set as Movie Match, including the Google menu.
   return rowActions(r, {
     urls: { jellyfin: SE.jellyfin, radarr: SE.radarr, sonarr: SE.sonarr },
+    arr: SE.arr,
+    fileMgmt: SE.fileMgmt,
     google: true,
   });
 }
@@ -555,6 +558,8 @@ async function seLoad() {
     SE.jellyfin = data.jellyfin_url || "";
     SE.radarr = data.radarr_url || "";
     SE.sonarr = data.sonarr_url || "";
+    SE.arr = { radarr: !!data.radarr_ready, sonarr: !!data.sonarr_ready };
+    SE.fileMgmt = !!data.file_mgmt;
     SE.scans = data.scans || {};
     SE.subtitlesOk = new Set(data.subtitles_ok || []);
     SE.fetched = !!data.fetched;

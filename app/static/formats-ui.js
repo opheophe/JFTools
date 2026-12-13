@@ -90,6 +90,8 @@ function renderFoTable() {
     tr.appendChild(foPlaybackCell(r));
     tr.appendChild(rowActions(r, {
       urls: { jellyfin: FO.jellyfin, radarr: FO.radarr, sonarr: FO.sonarr },
+      arr: FO.arr,
+      fileMgmt: FO.fileMgmt,
       google: true,
     }));
     body.appendChild(tr);
@@ -452,6 +454,8 @@ async function foLoad() {
     FO.jellyfin = data.jellyfin_url || "";
     FO.radarr = data.radarr_url || "";
     FO.sonarr = data.sonarr_url || "";
+    FO.arr = { radarr: !!data.radarr_ready, sonarr: !!data.sonarr_ready };
+    FO.fileMgmt = !!data.file_mgmt;
     FO.fetched = !!data.fetched;
     FO.profiles = data.profiles || {};
     FO.builtin = data.builtin || [];

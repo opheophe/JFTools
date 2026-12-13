@@ -364,20 +364,44 @@ def test_symlinked_parent_escape_refused(mgmt_env, tmp_path):
 # ---- endpoint gates ----------------------------------------------------------
 
 
-def test_mutation_gate_disabled(media_env):
-    resp = api_files_delete(path=str(media_env / "Movies" / "notes.txt"), x_jftools="1")
+async def test_mutation_gate_disabled(media_env):
+    resp = await api_files_delete(path=str(media_env / "Movies" / "notes.txt"), x_jftools="1")
     assert resp.status_code == 403
     assert (media_env / "Movies" / "notes.txt").exists()
 
 
-def test_mutation_requires_csrf_header(mgmt_env):
-    resp = api_files_delete(path=str(mgmt_env / "Movies" / "notes.txt"))
+async def test_mutation_requires_csrf_header(mgmt_env):
+    resp = await api_files_delete(path=str(mgmt_env / "Movies" / "notes.txt"))
     assert resp.status_code == 403
     assert (mgmt_env / "Movies" / "notes.txt").exists()
 
 
-def test_mutation_endpoint_ok(mgmt_env):
-    resp = api_files_delete(path=str(mgmt_env / "Movies" / "notes.txt"), x_jftools="1")
+async def test_mutation_endpoint_ok(mgmt_env):
+    resp = await api_files_delete(path=str(mgmt_env / "Movies" / "notes.txt"), x_jftools="1")
     assert resp.status_code == 200
     assert json.loads(resp.body)["ok"] is True
     assert not (mgmt_env / "Movies" / "notes.txt").exists()
+
+
+async def test_delete_route_syncs_the_jellyfin_path(mgmt_env, monkeypatch):
+    calls = {}
+
+    async def fake_sync(path):
+        calls["sync"] = path
+        return None
+
+    def fake_remove(path):
+        calls["removed"] = path
+        return True
+
+    monkeypatch.setattr("app.media.sync_deleted", fake_sync)
+    monkeypatch.setattr("app.jellyfin_id.remove_cached_path", fake_remove)
+
+    resp = await api_files_delete(
+        path=str(mgmt_env / "Movies" / "notes.txt"), x_jftools="1"
+    )
+
+    assert resp.status_code == 200
+    # The sync and cache removal use the Jellyfin path, not the local one.
+    assert calls["sync"] == "/Media/Movies/notes.txt"
+    assert calls["removed"] == "/Media/Movies/notes.txt"

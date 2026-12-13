@@ -11,6 +11,7 @@
 function rowActions(r, cfg) {
   cfg = cfg || {};
   const urls = cfg.urls || {};
+  const arr = cfg.arr || {};
   const enc = encodeURIComponent;
   const td = el("td", { class: "id-actions" });
 
@@ -32,6 +33,9 @@ function rowActions(r, cfg) {
     if (r.type !== "Series") {
       fileItems.push(hoverMenuAction("Rename file", () => openRenameDialog(r)));
     }
+    if (cfg.fileMgmt && r.type !== "Series") {
+      fileItems.push(hoverMenuAction("Delete file", () => openDeleteDialog(r)));
+    }
     td.appendChild(hoverMenuButton("File", fileItems, "file", () => copyFolderPath(r)));
   }
 
@@ -48,11 +52,21 @@ function rowActions(r, cfg) {
     syncItems.push(hoverMenuAction(
       "Subtitles & audio", (node) => resyncOne(node, r.path, resyncTracks, "Resyncing…")
     ));
+    if ((r.type === "Movie" || r.type === "Video") && arr.radarr) {
+      syncItems.push(hoverMenuAction(
+        "Sync Radarr", (node) => resyncOne(node, r.path, resyncRadarr, "Syncing…")
+      ));
+    }
+    if ((r.type === "Series" || r.type === "Episode") && arr.sonarr) {
+      syncItems.push(hoverMenuAction(
+        "Sync Sonarr", (node) => resyncOne(node, r.path, resyncSonarr, "Syncing…")
+      ));
+    }
   }
   // Hover lists the targets; clicking the pill runs them all.
   td.appendChild(hoverMenuButton(
     "Sync", syncItems, "sync",
-    r.path ? (node) => resyncBoth(node, r.path, r.id) : null
+    r.path ? (node) => resyncBoth(node, r, arr) : null
   ));
 
   // A series row's path is a folder: there is no file to play or probe.

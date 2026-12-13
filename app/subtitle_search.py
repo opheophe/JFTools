@@ -484,7 +484,7 @@ async def subtitles_search(
 
 
 async def _sync_after_download(path: str, item_id: str) -> None:
-    """Tell Jellyfin about the new subtitle after the response is sent.
+    """Tell Jellyfin (and Radarr/Sonarr) about the new subtitle, best-effort.
 
     This is deliberately best-effort: the subtitle is already saved, so a
     Jellyfin outage must not turn a successful download into an error response.
@@ -496,7 +496,7 @@ async def _sync_after_download(path: str, item_id: str) -> None:
     except Exception as exc:  # noqa: BLE001 — background sync must never escape
         error = str(exc) or exc.__class__.__name__
     if error:
-        log("Search", "WARN", f"Jellyfin sync after download failed: {error}")
+        log("Search", "WARN", f"Sync after download failed: {error}")
 
 
 @router.post("/api/subtitles/download")

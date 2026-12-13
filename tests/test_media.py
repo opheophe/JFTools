@@ -173,3 +173,57 @@ async def test_sync_path_reports_either_failure(monkeypatch):
 
     assert "scan offline" in error
     assert "refresh offline" in error
+
+
+async def test_sync_path_also_rescans_the_arrs(monkeypatch):
+    from app.jellyfin_id import _state
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+    monkeypatch.setitem(_state, "rows", [])
+
+    calls = {}
+
+    async def fake_sync(path, old_path=""):
+        calls["path"] = path
+        calls["old_path"] = old_path
+        return None
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync)
+
+    error = await media.sync_path("/Media/Movie.mkv")
+
+    assert error is None
+    assert calls == {"path": "/Media/Movie.mkv", "old_path": ""}
+
+
+async def test_sync_path_merges_arr_errors(monkeypatch):
+    from app.jellyfin_id import _state
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+    monkeypatch.setitem(_state, "rows", [])
+
+    async def fake_sync(path, old_path=""):
+        return "Radarr: offline"
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync)
+
+    assert await media.sync_path("/Media/Movie.mkv") == "Radarr: offline"
+
+
+async def test_sync_deleted_reports_the_path_as_deleted(monkeypatch):
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    async def fake_sync(path, old_path=""):
+        return None
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync)
+
+    error = await media.sync_deleted("/Media/Movie.mkv")
+
+    assert error is None
+    assert fake.scans == [[]]
+    assert fake.deleted == [["/Media/Movie.mkv"]]
+    assert fake.refreshed == []

@@ -183,12 +183,12 @@ async def subtitles_delete(
 
     jellyfin = await sync_path(path, row.get("id") or "")
     if jellyfin:
-        log("Search", "WARN", f"Jellyfin sync after delete failed: {jellyfin}")
+        log("Search", "WARN", f"Sync after delete failed: {jellyfin}")
 
     log("Search", "INFO", f"Deleted subtitle: {os.path.basename(result['src'])}")
     detail = f"{Path(path).name} — Deleted {file}."
     if jellyfin:
-        detail += f" Jellyfin warning: {jellyfin}."
+        detail += f" Sync warning: {jellyfin}."
     notifications.publish(
         "warning" if jellyfin else "success",
         "Subtitle delete complete with warning" if jellyfin else "Subtitle delete complete",
@@ -298,12 +298,12 @@ async def subtitles_rename(
 
     jellyfin = await sync_path(path, row.get("id") or "")
     if jellyfin:
-        log("Search", "WARN", f"Jellyfin sync after rename failed: {jellyfin}")
+        log("Search", "WARN", f"Sync after rename failed: {jellyfin}")
 
     log("Search", "INFO", f"Renamed subtitle: {file} -> {target_name}")
     detail = f"{Path(path).name} — Renamed {file} to {target_name}."
     if jellyfin:
-        detail += f" Jellyfin warning: {jellyfin}."
+        detail += f" Sync warning: {jellyfin}."
     notifications.publish(
         "warning" if jellyfin else "success",
         "Subtitle rename complete with warning" if jellyfin else "Subtitle rename complete",

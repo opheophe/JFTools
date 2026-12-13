@@ -152,8 +152,8 @@ async def sync_path(path: str, item_id: str = "", old_path: str = "") -> str | N
     the item refresh re-reads the media streams without waiting for a library
     scan. ``old_path`` reports a file that was renamed: Jellyfin is told the old
     path disappeared as well as the new path appearing, otherwise it keeps both
-    items. Both calls are queued by Jellyfin, so this returns once they are
-    accepted. Returns an error summary, or ``None`` when both succeeded.
+    items. Radarr/Sonarr are rescanned too when configured and the path maps
+    into one of them. Returns an error summary, or ``None`` when all succeeded.
     """
     from .jellyfin.client import JellyfinError, get_client
     from .jellyfin_id import item_id_for_path
@@ -174,6 +174,43 @@ async def sync_path(path: str, item_id: str = "", old_path: str = "") -> str | N
             await refresh(item_id)
         except JellyfinError as exc:
             errors.append(str(exc))
+
+    try:
+        from .arr import sync_file
+
+        arr_error = await sync_file(path, old_path)
+        if arr_error:
+            errors.append(arr_error)
+    except Exception as exc:  # noqa: BLE001 — arr sync must never break Jellyfin sync
+        log("Arr", "WARN", f"Arr sync failed ({path}): {exc}")
+
+    return " ".join(errors) or None
+
+
+async def sync_deleted(path: str) -> str | None:
+    """Tell Jellyfin a file disappeared, and rescan Radarr/Sonarr.
+
+    A deleted file has no item to refresh (it would 404), so only the path is
+    reported to Jellyfin as removed. The arr apps notice the missing file from
+    their own rescan. Best-effort: returns a combined error summary or ``None``.
+    """
+    from .jellyfin.client import JellyfinError, get_client
+
+    errors: list[str] = []
+    try:
+        await get_client().scan_paths([], deleted=[path])
+    except JellyfinError as exc:
+        errors.append(str(exc))
+
+    try:
+        from .arr import sync_file
+
+        arr_error = await sync_file(path)
+        if arr_error:
+            errors.append(arr_error)
+    except Exception as exc:  # noqa: BLE001
+        log("Arr", "WARN", f"Arr sync after delete failed ({path}): {exc}")
+
     return " ".join(errors) or None
 
 
@@ -272,3 +309,38 @@ async def api_media_sync(
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     log("Jellyfin", "INFO", f"Item refresh started: {path or item_id}")
     return JSONResponse({"ok": True, "message": "Jellyfin sync started."})
+
+
+@router.post("/api/arr/rescan")
+async def api_arr_rescan(
+    kind: str = Form(""),
+    path: str = Form(""),
+    user: str = Depends(require_login),
+):
+    """Rescan one Radarr movie or Sonarr series for a single file path."""
+    kind = (kind or "").strip().lower()
+    path = (path or "").strip()
+    if kind not in ("radarr", "sonarr"):
+        return JSONResponse(
+            {"ok": False, "error": "kind must be 'radarr' or 'sonarr'."}, status_code=400
+        )
+    if not path:
+        return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
+
+    from .arr import find_and_rescan
+
+    result = await find_and_rescan(kind, path)
+    if result.get("ok"):
+        log("Arr", "INFO", f"{kind.title()} rescan started: {result.get('title')} ({path})")
+        return JSONResponse(
+            {
+                "ok": True,
+                "kind": kind,
+                "id": result["id"],
+                "title": result["title"],
+                "message": f"{kind.title()} rescan started ({result['title']}).",
+            }
+        )
+    if result.get("status") == "skipped":
+        return JSONResponse({"ok": False, "error": result.get("reason")}, status_code=404)
+    return JSONResponse({"ok": False, "error": result.get("error")}, status_code=502)
