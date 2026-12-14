@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .config import config
+from .languages import language_family, language_name
 from .logs import log
 from .paths import arr_mapping, has_arr_mapping
 
@@ -30,6 +31,10 @@ _SERIES_TTL = 30 * 60
 # A file path is walked up at most this many levels to find the movie/series
 # folder (file → season folder → series folder → library root).
 _MAX_DEPTH = 4
+
+# Radarr and Sonarr each expose the languages they know as a short list that
+# only changes on an app upgrade, so it is cached for an hour per app.
+_LANGUAGE_TTL = 60 * 60
 
 
 class ArrError(Exception):
@@ -127,6 +132,15 @@ class ArrClient:
                 raise ArrError(f"Could not reach {self.kind.title()} at {self.base_url}: {exc}") from exc
             return self._parse(resp, path) or {}
 
+    async def _put(self, path: str, json) -> list | dict:
+        self._check()
+        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
+            try:
+                resp = await client.put(self.base_url + path, headers=self._headers(), json=json)
+            except httpx.HTTPError as exc:
+                raise ArrError(f"Could not reach {self.kind.title()} at {self.base_url}: {exc}") from exc
+            return self._parse(resp, path) or {}
+
     def _parse(self, resp: httpx.Response, path: str) -> list | dict:
         if resp.status_code == 401:
             raise ArrError(f"Unauthorized — check the {self.kind.title()} API key.")
@@ -155,6 +169,31 @@ class ArrClient:
         result = await self._get("/api/v3/series")
         return result if isinstance(result, list) else []
 
+    async def languages(self) -> list:
+        """Every language resource the app knows (``{id, name, nameLower}``)."""
+        result = await self._get("/api/v3/language")
+        return result if isinstance(result, list) else []
+
+    async def files(self, arr_id: int) -> list:
+        """The media files of one movie (Radarr) or series (Sonarr)."""
+        if self.kind == "radarr":
+            path, param = "/api/v3/moviefile", "movieId"
+        else:
+            path, param = "/api/v3/episodefile", "seriesId"
+        result = await self._get(path, params={param: int(arr_id)})
+        return result if isinstance(result, list) else []
+
+    async def put_file(self, file_id: int, payload: dict) -> list | dict:
+        """Replace one movie/episode file resource (only ``languages`` changes).
+
+        Radarr updates a movie file by id. Sonarr's by-id PUT only writes the
+        quality and release fields, so its language change goes through the
+        bulk endpoint as a one-item list.
+        """
+        if self.kind == "radarr":
+            return await self._put(f"/api/v3/moviefile/{int(file_id)}", payload)
+        return await self._put("/api/v3/episodefile/bulk", [payload])
+
     async def rescan(self, arr_id: int) -> dict:
         name, id_field = self._command
         return await self._post("/api/v3/command", {"name": name, id_field: int(arr_id)})
@@ -165,6 +204,9 @@ class ArrClient:
 # it only changes when series are added/removed in Sonarr, which is rare.
 
 _series_cache: dict[tuple[str, str, str], tuple[float, dict[str, dict]]] = {}
+
+# Language resources by lowercased display name, also cached hourly.
+_language_cache: dict[tuple[str, str, str], tuple[float, dict[str, dict]]] = {}
 
 
 def configured(kind: str) -> bool:
@@ -240,8 +282,113 @@ async def _find_sonarr(client: ArrClient, mapped: str) -> dict | None:
     return _match_series(index, mapped)
 
 
-async def find_and_rescan(kind: str, path: str, tmdb: str = "") -> dict:
+async def _language_index(client: ArrClient) -> dict[str, dict]:
+    """The app's language resources keyed by lowercased display name."""
+    cache_key = (client.kind, client.base_url, client.api_key)
+    now = time.monotonic()
+    cached = _language_cache.get(cache_key)
+    if cached and now - cached[0] < _LANGUAGE_TTL:
+        return cached[1]
+    index: dict[str, dict] = {}
+    for item in await client.languages():
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        name = str(item.get("name") or "").strip()
+        if name:
+            index[name.casefold()] = item
+    _language_cache[cache_key] = (now, index)
+    return index
+
+
+def _language_resources(index: dict[str, dict], codes) -> list[dict]:
+    """The app's ``{id, name}`` language list for a set of ISO codes.
+
+    Track tags often are regional (``pt-BR``) or more specific than the app's
+    choice (``nob`` vs ``Norwegian``), so a code falls back to its language
+    family (``Norwegian``/``Chinese``/``Dutch``) when the exact name is absent.
+    Codes the app does not know are left out instead of guessing.
+    """
+    out: list[dict] = []
+    seen: set[int] = set()
+    for code in codes or []:
+        name = language_name(code)
+        item = index.get(name.casefold()) if name != "Unknown" else None
+        if item is None:
+            family = language_family(code)
+            item = index.get(family.casefold()) if family != "Unknown" else None
+        if item is None:
+            continue
+        resource_id = int(item["id"])
+        if resource_id in seen:
+            continue
+        seen.add(resource_id)
+        out.append({"id": resource_id, "name": item.get("name") or name})
+    return out
+
+
+async def _set_file_languages(
+    client: ArrClient, arr_id: int, mapped: str, codes
+) -> str | None:
+    """Give the arr file at ``mapped`` the languages of its audio tracks.
+
+    Radarr/Sonarr only set a file's languages at import time; their rescan
+    refreshes media info alone. A track edit therefore has to update the file
+    resource itself, or the UI keeps showing every language the release name
+    implied. Only ``languages`` is changed: the file resource is fetched and
+    sent back whole, the way the apps' own UI does it.
+
+    Best-effort: returns an error string for an upstream failure, and ``None``
+    when the file was updated, already matched, or could not be mapped.
+    """
+    wanted = None
+    codes = [str(code).strip() for code in codes or [] if str(code).strip()]
+    if not codes:
+        return None
+    try:
+        wanted = _language_resources(await _language_index(client), codes)
+    except ArrError as exc:
+        return str(exc)
+    if not wanted:
+        return None
+    try:
+        files = await client.files(arr_id)
+    except ArrError as exc:
+        return str(exc)
+    wanted_ids = sorted(int(language["id"]) for language in wanted)
+    for file in files:
+        if not isinstance(file, dict) or file.get("id") is None:
+            continue
+        path = _norm(file.get("path"))
+        if path.casefold() != _norm(mapped).casefold():
+            continue
+        current = file.get("languages") or []
+        current_ids = sorted(
+            int(language.get("id"))
+            for language in current
+            if isinstance(language, dict) and language.get("id") is not None
+        )
+        if current_ids == wanted_ids:
+            return None
+        file["languages"] = wanted
+        try:
+            await client.put_file(file["id"], file)
+        except ArrError as exc:
+            return str(exc)
+        names = ", ".join(language["name"] for language in wanted)
+        log("Arr", "INFO", f"{client.kind.title()} languages updated ({path}): {names}")
+        return None
+    log("Arr", "INFO", f"{client.kind.title()} language update skipped: no file at {mapped}")
+    return None
+
+
+async def find_and_rescan(
+    kind: str, path: str, tmdb: str = "", languages=None
+) -> dict:
     """Resolve ``path`` in ``kind`` and start its rescan.
+
+    ``languages`` is the post-edit audio-track language list (ISO codes). When
+    given, the arr file's language list is replaced as well, because a rescan
+    never refreshes it.
 
     Returns ``{"ok": True, "kind", "id", "title"}`` on success, or a dict with
     ``"status"`` of ``"skipped"`` (not configured / no mapping / not in the app)
@@ -269,6 +416,10 @@ async def find_and_rescan(kind: str, path: str, tmdb: str = "") -> dict:
         await client.rescan(item["id"])
     except ArrError as exc:
         return {"ok": False, "status": "error", "error": str(exc)}
+    if languages is not None:
+        language_error = await _set_file_languages(client, item["id"], mapped, languages)
+        if language_error:
+            return {"ok": False, "status": "error", "error": language_error}
     return {
         "ok": True,
         "kind": kind,
@@ -277,13 +428,15 @@ async def find_and_rescan(kind: str, path: str, tmdb: str = "") -> dict:
     }
 
 
-async def sync_file(path: str, old_path: str = "") -> str | None:
+async def sync_file(path: str, old_path: str = "", languages=None) -> str | None:
     """Best-effort Radarr/Sonarr rescan for a changed or deleted file.
 
-    Tries each configured app whose path mapping covers ``path``. Returns a
-    combined error string (only for real upstream failures), or ``None`` when
-    every applicable app was synced or skipped. Failures never propagate: a
-    file operation must not fail because an arr is down.
+    Tries each configured app whose path mapping covers ``path``. ``languages``
+    carries the audio-track language codes of an edited file so the arr file's
+    language list can be corrected too. Returns a combined error string (only
+    for real upstream failures), or ``None`` when every applicable app was
+    synced or skipped. Failures never propagate: a file operation must not fail
+    because an arr is down.
     """
     tmdb = ""
     try:
@@ -297,7 +450,7 @@ async def sync_file(path: str, old_path: str = "") -> str | None:
 
     errors: list[str] = []
     for kind in ("radarr", "sonarr"):
-        result = await find_and_rescan(kind, path, tmdb)
+        result = await find_and_rescan(kind, path, tmdb, languages=languages)
         if result.get("ok"):
             log("Arr", "INFO", f"{kind.title()} rescan started: {result.get('title')} ({path})")
         elif result.get("status") == "error":

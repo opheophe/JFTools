@@ -186,9 +186,10 @@ async def test_sync_path_also_rescans_the_arrs(monkeypatch):
 
     calls = {}
 
-    async def fake_sync(path, old_path=""):
+    async def fake_sync(path, old_path="", languages=None):
         calls["path"] = path
         calls["old_path"] = old_path
+        calls["languages"] = languages
         return None
 
     monkeypatch.setattr("app.arr.sync_file", fake_sync)
@@ -196,7 +197,30 @@ async def test_sync_path_also_rescans_the_arrs(monkeypatch):
     error = await media.sync_path("/Media/Movie.mkv")
 
     assert error is None
-    assert calls == {"path": "/Media/Movie.mkv", "old_path": ""}
+    assert calls == {
+        "path": "/Media/Movie.mkv", "old_path": "", "languages": None
+    }
+
+
+async def test_sync_path_forwards_the_edited_languages(monkeypatch):
+    from app.jellyfin_id import _state
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+    monkeypatch.setitem(_state, "rows", [])
+
+    calls = {}
+
+    async def fake_sync(path, old_path="", languages=None):
+        calls["languages"] = languages
+        return None
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync)
+
+    error = await media.sync_path("/Media/Movie.mkv", "i1", languages=["swe"])
+
+    assert error is None
+    assert calls == {"languages": ["swe"]}
 
 
 async def test_sync_path_merges_arr_errors(monkeypatch):
@@ -206,7 +230,7 @@ async def test_sync_path_merges_arr_errors(monkeypatch):
     monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
     monkeypatch.setitem(_state, "rows", [])
 
-    async def fake_sync(path, old_path=""):
+    async def fake_sync(path, old_path="", languages=None):
         return "Radarr: offline"
 
     monkeypatch.setattr("app.arr.sync_file", fake_sync)
@@ -218,7 +242,7 @@ async def test_sync_deleted_reports_the_path_as_deleted(monkeypatch):
     fake = _FakeJellyfin()
     monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
 
-    async def fake_sync(path, old_path=""):
+    async def fake_sync(path, old_path="", languages=None):
         return None
 
     monkeypatch.setattr("app.arr.sync_file", fake_sync)

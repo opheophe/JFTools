@@ -428,6 +428,41 @@ async def test_delete_rewrites_and_refreshes_the_store(audio_env, monkeypatch):
     assert data["jellyfin"] == "offline"
 
 
+async def test_audio_delete_forwards_the_remaining_language_codes(
+    audio_env, monkeypatch
+):
+    _media, video, path = audio_env
+    remaining = [{
+        "index": 2, "lang": "Swedish", "code": "swe",
+        "name": "Swedish (AAC stereo)", "default": True,
+    }]
+    entry = {
+        "path": path, "file": video.name, "audio": remaining, "scanned": True,
+        "error": None,
+    }
+    seen = {}
+
+    async def fake_sync(p, item_id="", old_path="", languages=None):
+        seen.update(path=p, item_id=item_id, languages=languages)
+        return None
+
+    monkeypatch.setattr("app.media.sync_path", fake_sync)
+    monkeypatch.setattr(
+        audio, "_probe_streams", lambda ff, local: ([], _tracks(), 1.0, None)
+    )
+    monkeypatch.setattr(audio, "_remove_track", lambda *args, **kwargs: (True, ""))
+    monkeypatch.setattr(audio, "_probe_one", lambda ff, key, local, st: (key, entry))
+    monkeypatch.setattr(audio, "_stat_path", lambda local: None)
+    monkeypatch.setitem(audio._state, "files", {})
+
+    resp = await audio.audio_delete(
+        user="u", x_jftools="1", path=path, index="1"
+    )
+
+    assert json.loads(resp.body)["ok"] is True
+    assert seen == {"path": path, "item_id": "i1", "languages": ["swe"]}
+
+
 def test_remove_track_maps_everything_but_the_stream(tmp_path, monkeypatch):
     video = tmp_path / "movie.mkv"
     video.write_bytes(b"old")
@@ -748,6 +783,40 @@ async def test_internal_execute_deletes_multiple_and_sets_both_defaults(
     assert "offline" in items[-1]["message"]
     assert items[-1]["url"] == "/search?item=i1"
     assert items[-1]["link_label"] == "Show in Search"
+
+
+async def test_internal_execute_forwards_the_remaining_audio_languages(
+    audio_env, monkeypatch
+):
+    _media, _video, path = audio_env
+    subtitles, tracks = _internal_streams()
+    for track, code in zip(tracks, ("eng", "swe", "nor")):
+        track["code"] = code
+    entry = {
+        "path": path, "file": "Movie (2020).mkv", "scanned": True,
+        "audio": tracks[1:], "internal": subtitles, "error": None,
+    }
+    seen = {}
+
+    async def fake_sync(p, item_id="", old_path="", languages=None):
+        seen.update(path=p, item_id=item_id, languages=languages)
+        return None
+
+    monkeypatch.setattr("app.media.sync_path", fake_sync)
+    monkeypatch.setattr(
+        audio, "_probe_streams", lambda ff, local: (subtitles, tracks, 1.0, None)
+    )
+    monkeypatch.setattr(audio, "_rewrite_tracks", lambda *args: (True, ""))
+    monkeypatch.setattr(audio, "_probe_one", lambda ff, key, local, st: (key, entry))
+    monkeypatch.setattr(audio, "_stat_path", lambda local: None)
+    monkeypatch.setitem(audio._state, "files", {})
+
+    resp = await audio.internal_execute(
+        user="u", x_jftools="1", path=path, delete="1"
+    )
+
+    assert json.loads(resp.body)["ok"] is True
+    assert seen == {"path": path, "item_id": "i1", "languages": ["swe", "nor"]}
 
 
 async def test_internal_execute_publishes_an_error_notification(

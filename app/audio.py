@@ -77,6 +77,16 @@ from .web import require_login
 router = APIRouter()
 
 
+def _audio_language_codes(entry: dict) -> list[str]:
+    """The ISO language codes of a scanned entry's audio tracks, deduplicated."""
+    codes: list[str] = []
+    for track in entry.get("audio") or []:
+        code = (track.get("code") or "").strip()
+        if code and code not in codes:
+            codes.append(code)
+    return codes
+
+
 async def _probe_audio(ffprobe: str, local: str) -> tuple[list[dict], str | None]:
     def run():
         _subs, audio, _duration, err = _probe_streams(ffprobe, local)
@@ -253,6 +263,7 @@ async def internal_execute(
         subs_by_index = {t["index"]: t for t in subtitles}
         audio_by_index = {t["index"]: t for t in tracks}
         deleted_set = set(deleted)
+        deleted_audio = any(index in audio_by_index for index in deleted_set)
         unknown = [
             i for i in deleted if i not in subs_by_index and i not in audio_by_index
         ]
@@ -382,7 +393,11 @@ async def internal_execute(
 
         from .media import sync_path
 
-        jellyfin = await sync_path(path, row.get("id") or "")
+        jellyfin = await sync_path(
+            path,
+            row.get("id") or "",
+            languages=_audio_language_codes(entry) if deleted_audio else None,
+        )
         if jellyfin:
             log("Search", "WARN", f"Sync after track edit failed: {jellyfin}")
 
@@ -572,7 +587,9 @@ async def audio_delete(
         # Tell Jellyfin the file changed so the removed track disappears.
         from .media import sync_path
 
-        jellyfin = await sync_path(path, row.get("id") or "")
+        jellyfin = await sync_path(
+            path, row.get("id") or "", languages=_audio_language_codes(entry)
+        )
         if jellyfin:
             log("Search", "WARN", f"Sync after audio delete failed: {jellyfin}")
 

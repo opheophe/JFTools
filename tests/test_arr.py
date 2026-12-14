@@ -62,6 +62,40 @@ async def test_sonarr_rescan_posts_the_series_id():
     assert seen["body"] == {"name": "RescanSeries", "seriesId": 163}
 
 
+async def test_radarr_file_language_update_uses_the_by_id_endpoint():
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json={})
+
+    payload = {"id": 6, "languages": [{"id": 18, "name": "Portuguese"}]}
+    await _client("radarr", handler).put_file(6, payload)
+
+    assert seen["method"] == "PUT"
+    assert seen["url"] == "http://h:7878/api/v3/moviefile/6"
+    assert seen["body"] == payload
+
+
+async def test_sonarr_file_language_update_uses_the_bulk_endpoint():
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(202, json=[])
+
+    payload = {"id": 6, "languages": [{"id": 1, "name": "English"}]}
+    await _client("sonarr", handler).put_file(6, payload)
+
+    assert seen["method"] == "PUT"
+    assert seen["url"] == "http://h:7878/api/v3/episodefile/bulk"
+    assert seen["body"] == [payload]
+
+
 async def test_movie_by_tmdb_uses_the_tmdb_filter():
     def handler(request):
         assert request.url.params["tmdbId"] == "8329"
@@ -178,8 +212,170 @@ async def test_find_and_rescan_sonarr_missing_series(_configured, monkeypatch):
     assert "Not in Sonarr" in result["reason"]
 
 
+def test_language_resources_map_codes_through_names_and_families():
+    index = {
+        "portuguese": {"id": 18, "name": "Portuguese"},
+        "english": {"id": 1, "name": "English"},
+        "norwegian": {"id": 15, "name": "Norwegian"},
+        "chinese": {"id": 10, "name": "Chinese"},
+    }
+
+    resources = arr._language_resources(
+        index, ["por", "eng", "por", "und", "nob", "cmn", "xyz"]
+    )
+
+    assert resources == [
+        {"id": 18, "name": "Portuguese"},
+        {"id": 1, "name": "English"},
+        {"id": 15, "name": "Norwegian"},
+        {"id": 10, "name": "Chinese"},
+    ]
+
+
+class _FileArr:
+    """A client stand-in that serves one movie/episode file resource."""
+
+    def __init__(self, kind="radarr", languages=None):
+        self.kind = kind
+        self.base_url = "http://h"
+        self.api_key = "k"
+        self.rescanned = []
+        self.puts = []
+        self._languages = languages or [
+            {"id": 1, "name": "English"},
+            {"id": 18, "name": "Portuguese"},
+        ]
+        self.file = {
+            "id": 6,
+            "size": 123,
+            "mediaInfo": {"audioLanguages": "eng"},
+            "languages": [{"id": 5, "name": "Italian"}],
+            "path": (
+                "/movies/2 Guns (2013)/a.mkv"
+                if kind == "radarr"
+                else "/tv/Show/Season 1/a.mkv"
+            ),
+        }
+
+    async def movie_by_tmdb(self, tmdb):
+        return [{"id": 3004, "title": "2 Guns"}] if tmdb == "1671" else []
+
+    async def series(self):
+        return [{"id": 163, "title": "Show", "path": "/tv/Show"}]
+
+    async def rescan(self, arr_id):
+        self.rescanned.append(arr_id)
+        return {"id": arr_id}
+
+    async def languages(self):
+        return self._languages
+
+    async def files(self, arr_id):
+        return [self.file]
+
+    async def put_file(self, file_id, payload):
+        self.puts.append((file_id, payload))
+        return payload
+
+
+async def test_find_and_rescan_updates_the_movie_file_languages(_configured, monkeypatch):
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Filmer", "to": "/m/Filmer", "radarr": "/movies"}],
+    )
+    fake = _FileArr("radarr")
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+
+    result = await arr.find_and_rescan(
+        "radarr", "/Filmer/2 Guns (2013)/a.mkv", tmdb="1671", languages=["por"]
+    )
+
+    assert result["ok"] is True
+    assert fake.rescanned == [3004]
+    assert len(fake.puts) == 1
+    file_id, payload = fake.puts[0]
+    assert file_id == 6
+    assert payload["languages"] == [{"id": 18, "name": "Portuguese"}]
+    # Everything else in the fetched resource is sent back untouched.
+    assert payload["mediaInfo"] == {"audioLanguages": "eng"}
+    assert payload["path"] == "/movies/2 Guns (2013)/a.mkv"
+
+
+async def test_find_and_rescan_leaves_an_unchanged_language_list_alone(
+    _configured, monkeypatch
+):
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Filmer", "to": "/m/Filmer", "radarr": "/movies"}],
+    )
+    fake = _FileArr("radarr")
+    fake.file["languages"] = [{"id": 18, "name": "Portuguese"}]
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+
+    result = await arr.find_and_rescan(
+        "radarr", "/Filmer/2 Guns (2013)/a.mkv", tmdb="1671", languages=["por"]
+    )
+
+    assert result["ok"] is True
+    assert fake.puts == []
+
+
+async def test_find_and_rescan_updates_the_episode_file_languages(
+    _configured, monkeypatch
+):
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [{"from": "/Serier", "to": "/m/Serier", "sonarr": "/tv"}],
+    )
+    fake = _FileArr("sonarr")
+    monkeypatch.setattr(arr, "_client", lambda kind: fake)
+
+    result = await arr.find_and_rescan(
+        "sonarr", "/Serier/Show/Season 1/a.mkv", languages=["eng"]
+    )
+
+    assert result["ok"] is True
+    assert fake.rescanned == [163]
+    assert fake.puts == [(6, fake.file)]
+    assert fake.file["languages"] == [{"id": 1, "name": "English"}]
+
+
+async def test_languages_are_not_updated_without_configuration(monkeypatch):
+    monkeypatch.setattr(config._settings, "radarr_url", "")
+    monkeypatch.setattr(config._settings, "radarr_api_key", "")
+    monkeypatch.setattr(config._settings, "sonarr_url", "")
+    monkeypatch.setattr(config._settings, "sonarr_api_key", "")
+    called = []
+    monkeypatch.setattr(arr, "_client", lambda kind: called.append(kind))
+
+    result = await arr.find_and_rescan(
+        "radarr", "/Filmer/a.mkv", languages=["por"]
+    )
+
+    assert result == {"ok": False, "status": "skipped", "reason": "not configured"}
+    assert called == []
+
+
+async def test_sync_file_passes_the_edited_languages_to_both_apps(
+    _configured, monkeypatch
+):
+    seen = []
+
+    async def recording(kind, path, tmdb="", languages=None):
+        seen.append((kind, languages))
+        return {"ok": False, "status": "skipped", "reason": "not in app"}
+
+    monkeypatch.setattr(arr, "find_and_rescan", recording)
+
+    assert await arr.sync_file("/Filmer/a.mkv", languages=["por"]) is None
+    assert seen == [("radarr", ["por"]), ("sonarr", ["por"])]
+
+
 async def test_sync_file_reports_upstream_failures(_configured, monkeypatch):
-    async def failing(kind, path, tmdb=""):
+    async def failing(kind, path, tmdb="", languages=None):
         return {"ok": False, "status": "error", "error": "Could not reach Radarr."}
 
     monkeypatch.setattr(arr, "find_and_rescan", failing)
@@ -189,7 +385,7 @@ async def test_sync_file_reports_upstream_failures(_configured, monkeypatch):
 
 
 async def test_sync_file_is_quiet_when_skipped(_configured, monkeypatch):
-    async def skipping(kind, path, tmdb=""):
+    async def skipping(kind, path, tmdb="", languages=None):
         return {"ok": False, "status": "skipped", "reason": "not in app"}
 
     monkeypatch.setattr(arr, "find_and_rescan", skipping)
@@ -199,7 +395,7 @@ async def test_sync_file_is_quiet_when_skipped(_configured, monkeypatch):
 async def test_arr_rescan_route_resolves_a_movie(monkeypatch):
     from app.media import api_arr_rescan
 
-    async def fake_find(kind, path, tmdb=""):
+    async def fake_find(kind, path, tmdb="", languages=None):
         return {"ok": True, "kind": kind, "id": 3004, "title": "2 Guns"}
 
     monkeypatch.setattr(arr, "find_and_rescan", fake_find)
@@ -214,7 +410,7 @@ async def test_arr_rescan_route_resolves_a_movie(monkeypatch):
 async def test_arr_rescan_route_reports_a_missing_item(monkeypatch):
     from app.media import api_arr_rescan
 
-    async def fake_find(kind, path, tmdb=""):
+    async def fake_find(kind, path, tmdb="", languages=None):
         return {"ok": False, "status": "skipped", "reason": "Not in Radarr (/movies/a.mkv)."}
 
     monkeypatch.setattr(arr, "find_and_rescan", fake_find)
@@ -261,9 +457,11 @@ class _LinkArr:
 def _fresh_arr_caches():
     arr._series_cache.clear()
     arr._link_cache.clear()
+    arr._language_cache.clear()
     yield
     arr._series_cache.clear()
     arr._link_cache.clear()
+    arr._language_cache.clear()
 
 
 def test_base_url_uses_the_plain_setting(_configured):

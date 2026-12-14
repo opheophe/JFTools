@@ -145,15 +145,19 @@ def _item_details(it: dict) -> dict:
     }
 
 
-async def sync_path(path: str, item_id: str = "", old_path: str = "") -> str | None:
+async def sync_path(
+    path: str, item_id: str = "", old_path: str = "", languages=None
+) -> str | None:
     """Tell Jellyfin a library file changed and re-probe its item.
 
     The path update makes Jellyfin notice added or removed sidecar subtitles;
     the item refresh re-reads the media streams without waiting for a library
     scan. ``old_path`` reports a file that was renamed: Jellyfin is told the old
     path disappeared as well as the new path appearing, otherwise it keeps both
-    items. Radarr/Sonarr are rescanned too when configured and the path maps
-    into one of them. Returns an error summary, or ``None`` when all succeeded.
+    items. ``languages`` is the edited file's audio language codes, forwarded to
+    Radarr/Sonarr so their file languages match the tracks. Radarr/Sonarr are
+    rescanned too when configured and the path maps into one of them. Returns an
+    error summary, or ``None`` when all succeeded.
     """
     from .jellyfin.client import JellyfinError, get_client
     from .jellyfin_id import item_id_for_path
@@ -178,7 +182,7 @@ async def sync_path(path: str, item_id: str = "", old_path: str = "") -> str | N
     try:
         from .arr import sync_file
 
-        arr_error = await sync_file(path, old_path)
+        arr_error = await sync_file(path, old_path, languages=languages)
         if arr_error:
             errors.append(arr_error)
     except Exception as exc:  # noqa: BLE001 — arr sync must never break Jellyfin sync

@@ -431,7 +431,9 @@ ffmpeg succeeds; marked external files are then deleted from disk. A new
 default replaces the old one; if the default track is deleted without a
 replacement, the first remaining track of that type is promoted. The dialog
 refuses to delete every audio track, and asks Jellyfin to rescan and re-probe
-the file afterwards.
+the file afterwards. When Radarr or Sonarr is configured, the file's language
+list there is updated too: those apps only set it at import, so a rescan alone
+would keep showing the languages of the deleted tracks (e.g. "Multi-Language").
 
 The dialog needs **File management** enabled in the settings, and free space
 equal to the file size when a rewrite is needed. The dialog also flags
