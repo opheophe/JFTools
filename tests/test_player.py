@@ -724,6 +724,16 @@ async def test_start_hls_session_uses_the_transcoding_url(monkeypatch):
         assert ticks == 0
         assert profile["TranscodingProfiles"][0]["Protocol"] == "hls"
         assert profile["DirectPlayProfiles"] == []
+        # Jellyfin must transcode AAC profiles Firefox's MSE cannot decode
+        # (notably AAC Main) instead of stream-copying them into HLS.
+        aac = next(p for p in profile["CodecProfiles"] if p["Codec"] == "aac")
+        assert aac["Type"] == "VideoAudio"
+        lc = next(c for c in aac["Conditions"] if c["Property"] == "AudioProfile")
+        assert lc["Condition"] == "Equals"
+        assert lc["Value"] == "LC"
+        assert lc["IsRequired"] is True
+        # Sidecar subtitles stay external; burning them in forces a transcode.
+        assert {"Format": "vtt", "Method": "External"} in profile["SubtitleProfiles"]
 
         # A "now playing" start report was sent.
         assert fake.reports[0][0] == "start"

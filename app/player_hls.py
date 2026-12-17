@@ -53,8 +53,28 @@ HLS_DEVICE_PROFILE = {
             "EnableSubtitlesInManifest": False,
         }
     ],
-    "CodecProfiles": [],
-    "SubtitleProfiles": [],
+    # Firefox's MSE decoder cannot play AAC Main (or HE-AAC); Jellyfin would
+    # otherwise stream-copy those into HLS, where Firefox closes the
+    # MediaSource mid-playback. Requiring LC makes Jellyfin transcode only the
+    # audio while still remuxing AAC LC untouched.
+    "CodecProfiles": [
+        {
+            "Type": "VideoAudio",
+            "Codec": "aac",
+            "Conditions": [
+                {
+                    "Condition": "Equals",
+                    "Property": "AudioProfile",
+                    "Value": "LC",
+                    "IsRequired": True,
+                }
+            ],
+        }
+    ],
+    # Advertise external WebVTT support so Jellyfin does not choose to burn
+    # sidecar subtitles into the video; the player renders subtitles itself
+    # from /api/player/sub.
+    "SubtitleProfiles": [{"Format": "vtt", "Method": "External"}],
 }
 
 def _jellyfin_item(path: str) -> dict | None:
