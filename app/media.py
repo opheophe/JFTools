@@ -6,13 +6,17 @@ Users routes.
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import re
+import time
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, Response
 
 from .config import config
 from .jellyfin.client import JellyfinClient, JellyfinError, get_client
+from .jellyfin_fetch import _compact_format
 from .logs import log
 from .web import require_login
 
@@ -218,6 +222,181 @@ async def sync_deleted(path: str) -> str | None:
     return " ".join(errors) or None
 
 
+# ---- missing-file detection -------------------------------------------------
+
+
+def _path_presence(path: str) -> str:
+    """Whether a Jellyfin path's local file exists: present, missing or unknown.
+
+    ``missing`` is only reported when the file's folder is reachable and the
+    file is absent from it. An unreachable share (or unmapped path) is
+    ``unknown`` so a temporary network problem never drops a cached row.
+    """
+    if not path:
+        return "unknown"
+    from .paths import resolve_path
+
+    local = resolve_path(path, config.settings.path_maps)
+    try:
+        os.stat(local)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return "unknown"
+    else:
+        return "present"
+    folder = os.path.dirname(local)
+    target = os.path.basename(local)
+    if not folder or not target:
+        return "unknown"
+    try:
+        with os.scandir(folder) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        return "unknown"
+    if os.name == "nt":
+        found = any(name.casefold() == target.casefold() for name in names)
+    else:
+        found = target in names
+    return "present" if found else "missing"
+
+
+async def _path_is_missing(path: str) -> bool:
+    return await asyncio.to_thread(_path_presence, path) == "missing"
+
+
+def _prune_scan_store() -> None:
+    """Drop scan entries / Subtitle Ok marks for paths no longer cached."""
+    try:
+        from .jellyfin_id import _state as id_state
+        from .subtitles import prune_to_paths
+
+        prune_to_paths(
+            {r["path"] for r in id_state.get("rows") or [] if r.get("path")}
+        )
+    except Exception as exc:  # noqa: BLE001 — cleanup must not sink the sync
+        log("Movie Match", "WARN", f"Scan store cleanup failed: {exc}")
+
+
+_REFRESH_ITEM_FIELDS = "Path,ProductionYear,ProviderIds,SeriesName,SeriesId,DateCreated,MediaSources"
+# Jellyfin queues an item refresh and returns 204 immediately; a FullRefresh
+# can take tens of seconds to re-probe a file and restore metadata. Poll the
+# item until it carries complete data (or until the bounded wait ends), so a
+# Sync updates the cached row with what Jellyfin actually settled on.
+_REFRESH_POLL_INTERVAL = 0.75
+_REFRESH_POLL_TIMEOUT = 60.0
+
+
+def _refresh_incomplete(item: dict, row: dict | None) -> bool:
+    """Whether a just-requested Jellyfin refresh still looks mid-flight.
+
+    Only wait when the response is missing data we know the item should have:
+    empty metadata for a cached title, or no probed media streams. A healthy,
+    fully populated item returns at once.
+    """
+    if not item or not item.get("Name"):
+        return True
+    old = row or {}
+    provider = item.get("ProviderIds") or {}
+    if old.get("imdb") and not provider.get("Imdb"):
+        return True
+    if old.get("tmdb") and not provider.get("Tmdb"):
+        return True
+    if old.get("series") and not item.get("SeriesName"):
+        return True
+    if old.get("year") and item.get("ProductionYear") is None:
+        return True
+    old_fmt = old.get("fmt") if isinstance(old.get("fmt"), dict) else {}
+    if item.get("Type") in ("Movie", "Episode", "Video", "MusicVideo") and (
+        old_fmt.get("v") or old_fmt.get("a")
+    ):
+        fmt = _compact_format(item) or {}
+        if not (fmt.get("v") or fmt.get("a")):
+            return True
+    return False
+
+
+async def _refresh_cached_row(
+    client: JellyfinClient,
+    item_id: str,
+    path: str,
+    *,
+    timeout: float | None = None,
+    interval: float | None = None,
+) -> dict | None:
+    """Fetch the just-refreshed Jellyfin item and merge it into the cache.
+
+    ``/Items/{id}/Refresh`` queues work and returns immediately. Poll while the
+    returned item is still missing metadata or probed streams, then store the
+    settled fields in the cached row. Always best-effort: a refresh that
+    already succeeded must not fail because the cache read did.
+    """
+    from .jellyfin_id import row_for_path, update_cached_item
+
+    timeout = _REFRESH_POLL_TIMEOUT if timeout is None else timeout
+    interval = _REFRESH_POLL_INTERVAL if interval is None else interval
+    try:
+        uid = await _any_user(client)
+        if not uid:
+            return row_for_path(path)
+        deadline = time.monotonic() + timeout
+        while True:
+            row = row_for_path(path)
+            item = await client.get_item_any(item_id, _REFRESH_ITEM_FIELDS, uid)
+            incomplete = _refresh_incomplete(item, row)
+            if not incomplete or time.monotonic() >= deadline:
+                if incomplete:
+                    log(
+                        "Movie Match",
+                        "WARN",
+                        f"Jellyfin refresh still running after {timeout:g}s ({path or item_id})",
+                    )
+                updated = update_cached_item(item_id, item, path)
+                return updated if updated is not None else row_for_path(path)
+            await asyncio.sleep(interval)
+    except Exception as exc:  # noqa: BLE001 — refresh already succeeded
+        log("Movie Match", "WARN", f"Cached row update failed ({path or item_id}): {exc}")
+        return row_for_path(path)
+
+
+async def _drop_missing_path(path: str) -> tuple[bool, str | None]:
+    """Drop a cached row for a file that is gone, then notify Jellyfin/Arrs.
+
+    Only the caller that actually removed the cached row notifies the apps, so
+    the Sync action's parallel targets (library + Jellyfin) do not duplicate
+    the deletion update or arr rescans. Returns ``(removed, sync_error)``.
+    """
+    from .jellyfin_id import remove_cached_path
+
+    removed = remove_cached_path(path)
+    if not removed:
+        return False, None
+    _prune_scan_store()
+    error = await sync_deleted(path)
+    if error:
+        log("Movie Match", "WARN", f"Sync after missing file failed ({path}): {error}")
+    return True, error
+
+
+def _missing_response(path: str, removed: bool, error: str | None) -> JSONResponse:
+    message = (
+        "File is missing — removed from Movie Match."
+        if removed
+        else "File is missing."
+    )
+    if error:
+        message += f" Sync warning: {error}."
+    log("Movie Match", "WARN", f"Missing file ({path}): {message}")
+    return JSONResponse(
+        {
+            "ok": True,
+            "missing": True,
+            "removed": removed,
+            "message": message,
+        }
+    )
+
+
 # ---- routes -----------------------------------------------------------------
 
 
@@ -331,6 +510,9 @@ async def api_media_rescan(path: str = Form(""), user: str = Depends(require_log
     path = path.strip()
     if not path:
         return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
+    if await _path_is_missing(path):
+        removed, error = await _drop_missing_path(path)
+        return _missing_response(path, removed, error)
     try:
         await get_client().scan_paths([path])
     except JellyfinError as exc:
@@ -345,9 +527,18 @@ async def api_media_sync(
     item_id: str = Form(""),
     user: str = Depends(require_login),
 ):
-    """Ask Jellyfin to re-probe one item (e.g. after adding subtitles)."""
+    """Re-probe one Jellyfin item and merge its refreshed metadata into the cache.
+
+    Missing files drop their stale cached row and notify Jellyfin/Arrs; a
+    Jellyfin 404 does the same and asks Jellyfin to rescan the path. For an
+    existing item the refresh is queued and polled to completion (bounded) so
+    the response carries the settled row for the table to patch in place.
+    """
     path = path.strip()
     item_id = item_id.strip()
+    if path and await _path_is_missing(path):
+        removed, error = await _drop_missing_path(path)
+        return _missing_response(path, removed, error)
     if not item_id and path:
         from .jellyfin_id import item_id_for_path
 
@@ -360,11 +551,50 @@ async def api_media_sync(
     if not _USER_ID_RE.fullmatch(item_id):
         return JSONResponse({"ok": False, "error": "Not found."}, status_code=404)
     try:
-        await get_client().refresh_item(item_id)
+        client = get_client()
+        await client.refresh_item(item_id)
     except JellyfinError as exc:
+        if getattr(exc, "status", None) == 404 and path:
+            # Jellyfin no longer has this item: the cached row is stale. Drop
+            # it and ask Jellyfin to rescan the path in case the file is still
+            # there under a new item id.
+            from .jellyfin_id import remove_cached_path
+
+            removed = remove_cached_path(path)
+            if removed:
+                _prune_scan_store()
+            scan_error = None
+            try:
+                await get_client().scan_paths([path])
+            except JellyfinError as scan_exc:
+                scan_error = str(scan_exc)
+            message = (
+                "Jellyfin item no longer exists — removed from Movie Match."
+                if removed
+                else "Jellyfin item no longer exists."
+            )
+            if scan_error:
+                message += f" Rescan failed: {scan_error}."
+            log("Movie Match", "WARN", f"Stale Jellyfin item ({path}): {message}")
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "missing": True,
+                    "stale": True,
+                    "removed": removed,
+                    "message": message,
+                }
+            )
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+    row = await _refresh_cached_row(client, item_id, path)
     log("Jellyfin", "INFO", f"Item refresh started: {path or item_id}")
-    return JSONResponse({"ok": True, "message": "Jellyfin sync started."})
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": "Jellyfin refresh started.",
+            "row": row,
+        }
+    )
 
 
 @router.post("/api/arr/rescan")

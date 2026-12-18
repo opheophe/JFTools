@@ -30,6 +30,10 @@ def normalize_base_url(url: str) -> str:
 class JellyfinError(Exception):
     """Raised for configuration or upstream Jellyfin errors."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class JellyfinClient:
     def __init__(
@@ -94,7 +98,10 @@ class JellyfinClient:
                     if resp.status_code in _TRANSIENT_STATUSES and attempt < _RETRY_ATTEMPTS - 1:
                         await asyncio.sleep(_RETRY_DELAY * (attempt + 1))
                         continue
-                    raise JellyfinError(f"Jellyfin returned HTTP {resp.status_code} for {path}.")
+                    raise JellyfinError(
+                        f"Jellyfin returned HTTP {resp.status_code} for {path}.",
+                        status=resp.status_code,
+                    )
                 return resp.json()
         finally:
             if close:
@@ -125,7 +132,10 @@ class JellyfinClient:
         if resp.status_code == 401:
             raise JellyfinError("Unauthorized — check the Jellyfin API key.")
         if resp.status_code >= 400:
-            raise JellyfinError(f"Jellyfin returned HTTP {resp.status_code} for {path}.")
+            raise JellyfinError(
+                f"Jellyfin returned HTTP {resp.status_code} for {path}.",
+                status=resp.status_code,
+            )
         if resp.status_code == 204 or not resp.content:
             return None
         return resp.json()
@@ -383,16 +393,18 @@ class JellyfinClient:
         await self._post("/Library/Media/Updated", json={"Updates": updates})
 
     async def refresh_item(self, item_id: str) -> None:
-        """Ask Jellyfin to re-probe one item's file and sidecar subtitles.
+        """Ask Jellyfin to re-probe one item's file and metadata.
 
-        ``Default`` runs the providers that notice a changed file or a new
-        external subtitle without replacing existing metadata (``FullRefresh``
-        would also discard user edits).
+        ``FullRefresh`` runs every provider, including the probe provider, so
+        Jellyfin actually re-reads the file even when its modification time
+        did not change (``Default`` skips the probe for an unchanged file).
+        ``replaceAllMetadata=false`` still keeps existing metadata edits:
+        providers fill in what is missing without discarding user changes.
         """
         await self._post(
             f"/Items/{item_id}/Refresh",
             params={
-                "metadataRefreshMode": "Default",
+                "metadataRefreshMode": "FullRefresh",
                 "imageRefreshMode": "None",
                 "replaceAllMetadata": "false",
                 "replaceAllImages": "false",

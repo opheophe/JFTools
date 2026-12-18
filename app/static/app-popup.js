@@ -266,9 +266,11 @@ function playVideo(path, track) {
 async function resyncLibrary(path) {
   try {
     const data = await postJSON("/api/media/rescan", "path=" + encodeURIComponent(path));
-    return data.ok
-      ? { ok: true, text: "Rescan started" }
-      : { ok: false, text: data.error || "Rescan failed" };
+    if (!data.ok) return { ok: false, text: data.error || "Rescan failed" };
+    if (data.missing) {
+      return { ok: false, missing: true, text: data.message || "File missing — removed" };
+    }
+    return { ok: true, text: "Rescan started" };
   } catch (err) {
     return { ok: false, text: "Rescan failed" };
   }
@@ -280,11 +282,47 @@ async function resyncJellyfin(path, itemId) {
     const body = "path=" + encodeURIComponent(path) +
       (itemId ? "&item_id=" + encodeURIComponent(itemId) : "");
     const data = await postJSON("/api/media/sync", body);
-    return data.ok
-      ? { ok: true, text: "Jellyfin sync started" }
-      : { ok: false, text: data.error || "Jellyfin sync failed" };
+    if (!data.ok) return { ok: false, text: data.error || "Jellyfin sync failed" };
+    if (data.missing) {
+      return { ok: false, missing: true, text: data.message || "File missing — removed" };
+    }
+    if (data.row) setTimeout(() => applyRefreshedRow(path, data.row), 4200);
+    return { ok: true, text: "Jellyfin refresh started" };
   } catch (err) {
     return { ok: false, text: "Jellyfin sync failed" };
+  }
+}
+
+// Merge a refreshed Jellyfin row into whichever table carries the shared rows.
+function applyRefreshedRow(path, row) {
+  if (!path || !row) return;
+  const update = (rows) => (rows || []).filter((r) => r.path === path).map((r) => Object.assign(r, row)).length;
+  if (typeof ID !== "undefined" && ID && update(ID.rows)) {
+    if (typeof idBuildNameCounts === "function") idBuildNameCounts();
+    if (typeof renderIdTable === "function") renderIdTable();
+  }
+  if (typeof SE !== "undefined" && SE && update(SE.rows)) {
+    if (typeof renderSeTable === "function") renderSeTable();
+  }
+}
+
+// Drop a row the server removed because its file is gone, from whichever
+// table is showing the shared Movie Match rows.
+function dropMissingRow(path) {
+  if (!path) return;
+  if (typeof ID !== "undefined" && ID) {
+    const before = (ID.rows || []).length;
+    ID.rows = (ID.rows || []).filter((r) => r.path !== path);
+    if (ID.rows.length !== before) {
+      if (typeof idBuildNameCounts === "function") idBuildNameCounts();
+      if (typeof renderIdTable === "function") renderIdTable();
+    }
+  }
+  if (typeof SE !== "undefined" && SE) {
+    const before = (SE.rows || []).length;
+    SE.rows = (SE.rows || []).filter((r) => r.path !== path);
+    if (SE.scans) delete SE.scans[path];
+    if (SE.rows.length !== before && typeof renderSeTable === "function") renderSeTable();
   }
 }
 
@@ -342,6 +380,7 @@ async function resyncOne(node, path, run, busyText) {
   const result = await run(path);
   node.textContent = (result.ok ? "✓ " : "✗ ") + result.text;
   node.title = result.text;
+  if (result.missing) setTimeout(() => dropMissingRow(path), 1500);
   setTimeout(() => {
     node.textContent = prev;
     node.title = "";
@@ -369,6 +408,9 @@ async function resyncBoth(node, r, arr) {
   const mark = (res) => (res.ok ? "✓" : "✗");
   node.textContent = results.map((res, i) => mark(res) + " " + targets[i][0]).join(" · ");
   node.title = targets.map((t, i) => t[0] + ": " + results[i].text).join(" · ");
+  if (results.some((res) => res && res.missing)) {
+    setTimeout(() => dropMissingRow(path), 1500);
+  }
   setTimeout(() => {
     node.textContent = prev;
     node.title = "";

@@ -141,8 +141,9 @@ async def test_refresh_item_posts_item_refresh():
 
     assert seen["method"] == "POST"
     assert seen["path"] == "/Items/i1/Refresh"
-    assert seen["params"]["metadataRefreshMode"] == "Default"
+    assert seen["params"]["metadataRefreshMode"] == "FullRefresh"
     assert seen["params"]["imageRefreshMode"] == "None"
+    assert seen["params"]["replaceAllMetadata"] == "false"
 
 
 async def test_get_scheduled_tasks():

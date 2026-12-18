@@ -112,6 +112,8 @@ class _FakeJellyfin:
         self.scans = []
         self.deleted = []
         self.refreshed = []
+        self.fetched = []
+        self.item = None
 
     async def scan_paths(self, paths, deleted=None):
         self.scans.append(paths)
@@ -120,6 +122,13 @@ class _FakeJellyfin:
 
     async def refresh_item(self, item_id):
         self.refreshed.append(item_id)
+
+    async def get_users(self):
+        return [{"Id": "u1", "Policy": {"IsAdministrator": True}}]
+
+    async def get_item_any(self, item_id, fields="", user_id=""):
+        self.fetched.append(item_id)
+        return dict(self.item or {}, Id=item_id)
 
 
 async def test_sync_path_scans_and_refreshes_the_cached_item(monkeypatch):
@@ -253,6 +262,380 @@ async def test_sync_deleted_reports_the_path_as_deleted(monkeypatch):
     assert fake.scans == [[]]
     assert fake.deleted == [["/Media/Movie.mkv"]]
     assert fake.refreshed == []
+
+
+# ---- missing files on sync ---------------------------------------------------
+
+
+def test_path_presence_reports_present_and_missing(tmp_path, monkeypatch):
+    from app.config import config
+
+    movie_dir = tmp_path / "Movies"
+    movie_dir.mkdir()
+    present = movie_dir / "Movie.mkv"
+    present.write_bytes(b"x")
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+
+    assert media._path_presence("/Filmer/Movies/Movie.mkv") == "present"
+    assert media._path_presence("/Filmer/Movies/Gone.mkv") == "missing"
+    # An unreachable folder says nothing about the file.
+    assert media._path_presence("/Elsewhere/Movies/Gone.mkv") == "unknown"
+
+
+async def test_api_media_sync_drops_a_missing_cached_row(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(
+        _state,
+        "rows",
+        [
+            {"path": "/Filmer/Movies/Gone.mkv", "id": "i1", "file": "Gone.mkv"},
+            {"path": "/Filmer/Movies/Kept.mkv", "id": "i2", "file": "Kept.mkv"},
+        ],
+    )
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+    import app.scan_store as scan_store
+
+    monkeypatch.setattr(
+        scan_store,
+        "_state",
+        {
+            "files": {
+                "/Filmer/Movies/Gone.mkv": {"scanned": True},
+                "/Filmer/Movies/Kept.mkv": {"scanned": True},
+            },
+            "ok": ["/Filmer/Movies/Gone.mkv"],
+            "full_scan_at": None,
+            "change_scan_at": None,
+            "legacy": False,
+        },
+    )
+    monkeypatch.setattr(scan_store, "_SCANS_FILE", tmp_path / "scans.json")
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    calls = {}
+
+    async def fake_sync_file(path, old_path="", languages=None):
+        calls["path"] = path
+        return None
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync_file)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Gone.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert data["missing"] is True
+    assert data["removed"] is True
+    assert [r["path"] for r in _state["rows"]] == ["/Filmer/Movies/Kept.mkv"]
+    assert fake.scans == [[]]
+    assert fake.deleted == [["/Filmer/Movies/Gone.mkv"]]
+    assert fake.refreshed == []
+    assert calls == {"path": "/Filmer/Movies/Gone.mkv"}
+    assert _state["marks"] == set()
+    assert list(scan_store._state["files"]) == ["/Filmer/Movies/Kept.mkv"]
+    assert scan_store._state["ok"] == []
+
+
+async def test_api_media_sync_refreshes_an_existing_file(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    (folder / "Movie.mkv").write_bytes(b"x")
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(
+        _state,
+        "rows",
+        [
+            {
+                "path": "/Filmer/Movies/Movie.mkv",
+                "id": "i1",
+                "file": "Movie.mkv",
+                "name": "Old name",
+                "display": "Old name",
+                "favorited_by": ["bjoda"],
+            }
+        ],
+    )
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+    monkeypatch.setattr(media, "_any_user_id", "u1")
+
+    fake = _FakeJellyfin()
+    fake.item = {
+        "Id": "i1",
+        "Type": "Movie",
+        "Path": "/Filmer/Movies/Movie.mkv",
+        "Name": "New name",
+        "ProductionYear": 2026,
+        "ProviderIds": {"Tmdb": "123", "Imdb": "tt1"},
+        "MediaSources": [
+            {
+                "Container": "mkv",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc", "Profile": "Main", "Width": 1920, "Height": 1080},
+                    {"Type": "Audio", "Codec": "aac", "Channels": 2, "Language": "eng"},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Movie.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert "missing" not in data
+    assert fake.refreshed == ["i1"]
+    assert fake.fetched == ["i1"]
+    assert fake.deleted == []
+    assert data["row"]["display"] == "New name (2026)"
+    assert data["row"]["tmdb"] == "123"
+    assert data["row"]["fmt"]["v"]["c"] == "hevc"
+    row = _state["rows"][0]
+    assert row["display"] == "New name (2026)"
+    assert row["tmdb"] == "123"
+    assert row["fmt"]["v"]["c"] == "hevc"
+    assert row["favorited_by"] == ["bjoda"]
+
+
+async def test_api_media_sync_waits_for_an_async_refresh_to_settle(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    (folder / "Movie.mkv").write_bytes(b"x")
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(
+        _state,
+        "rows",
+        [
+            {
+                "path": "/Filmer/Movies/Movie.mkv",
+                "id": "i1",
+                "file": "Movie.mkv",
+                "name": "Old name",
+                "display": "Old name (2026)",
+                "tmdb": "123",
+                "fmt": {"c": "mkv", "v": {"c": "h264"}, "a": []},
+                "favorited_by": ["bjoda"],
+            }
+        ],
+    )
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+    monkeypatch.setattr(media, "_any_user_id", "u1")
+    monkeypatch.setattr(media, "_REFRESH_POLL_INTERVAL", 0)
+    monkeypatch.setattr(media, "_REFRESH_POLL_TIMEOUT", 1)
+
+    stale = {
+        "Id": "i1",
+        "Type": "Movie",
+        "Path": "/Filmer/Movies/Movie.mkv",
+        "Name": "Movie.mkv",
+        "ProviderIds": {},
+        "MediaSources": [{"Container": "mkv", "MediaStreams": []}],
+    }
+    fresh = {
+        "Id": "i1",
+        "Type": "Movie",
+        "Path": "/Filmer/Movies/Movie.mkv",
+        "Name": "New name",
+        "ProductionYear": 2026,
+        "ProviderIds": {"Tmdb": "456", "Imdb": "tt2"},
+        "MediaSources": [
+            {
+                "Container": "mkv",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc", "Profile": "Main", "Width": 1920, "Height": 1080},
+                    {"Type": "Audio", "Codec": "aac", "Channels": 2, "Language": "eng"},
+                ],
+            }
+        ],
+    }
+
+    class SequenceJellyfin(_FakeJellyfin):
+        async def get_item_any(self, item_id, fields="", user_id=""):
+            self.fetched.append(item_id)
+            return dict(stale if len(self.fetched) == 1 else fresh)
+
+    fake = SequenceJellyfin()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Movie.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert fake.fetched == ["i1", "i1"]
+    assert data["row"]["display"] == "New name (2026)"
+    assert data["row"]["tmdb"] == "456"
+    assert data["row"]["fmt"]["v"]["c"] == "hevc"
+    row = _state["rows"][0]
+    assert row["display"] == "New name (2026)"
+    assert row["tmdb"] == "456"
+    assert row["favorited_by"] == ["bjoda"]
+
+
+def test_update_cached_item_keeps_values_missing_from_a_partial_response(monkeypatch, tmp_path):
+    from app.jellyfin_id import _state
+
+    monkeypatch.setitem(
+        _state,
+        "rows",
+        [
+            {
+                "path": "/Filmer/Movies/Movie.mkv",
+                "id": "i1",
+                "file": "Movie.mkv",
+                "name": "Kept",
+                "display": "Kept (2026)",
+                "tmdb": "123",
+                "fmt": {"c": "mkv", "v": {"c": "h264"}, "a": []},
+                "favorited_by": ["bjoda"],
+            }
+        ],
+    )
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+
+    from app import jellyfin_id
+
+    updated = jellyfin_id.update_cached_item(
+        "i1",
+        {"Id": "i1", "Path": "/Filmer/Movies/Movie.mkv", "MediaSources": [{"Container": "mkv", "MediaStreams": []}]},
+    )
+
+    assert updated["name"] == "Kept"
+    assert updated["display"] == "Kept (2026)"
+    assert updated["tmdb"] == "123"
+    assert updated["fmt"]["v"]["c"] == "h264"
+    assert updated["favorited_by"] == ["bjoda"]
+
+
+async def test_api_media_sync_keeps_refresh_success_if_cache_update_fails(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    (folder / "Movie.mkv").write_bytes(b"x")
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(_state, "rows", [{"path": "/Filmer/Movies/Movie.mkv", "id": "i1"}])
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr(media, "_any_user_id", "u1")
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+
+    class NoFetch(_FakeJellyfin):
+        async def get_item_any(self, item_id, fields="", user_id=""):
+            raise media.JellyfinError("read offline")
+
+    fake = NoFetch()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Movie.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert fake.refreshed == ["i1"]
+    assert data["row"]["path"] == "/Filmer/Movies/Movie.mkv"
+
+
+async def test_api_media_sync_drops_a_stale_jellyfin_item(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    (folder / "Movie.mkv").write_bytes(b"x")
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(_state, "rows", [{"path": "/Filmer/Movies/Movie.mkv", "id": "i1"}])
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+
+    class MissingItem(_FakeJellyfin):
+        async def refresh_item(self, item_id):
+            raise media.JellyfinError("Jellyfin returned HTTP 404 for /Items/i1/Refresh.", status=404)
+
+    fake = MissingItem()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Movie.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert data["missing"] is True
+    assert data["stale"] is True
+    assert _state["rows"] == []
+    assert fake.scans == [["/Filmer/Movies/Movie.mkv"]]
+    assert fake.deleted == []
+
+
+async def test_api_media_sync_missing_keeps_arr_failure_as_warning(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(_state, "rows", [{"path": "/Filmer/Movies/Gone.mkv", "id": "i1"}])
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    async def fake_sync_file(path, old_path="", languages=None):
+        return "Radarr: offline"
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync_file)
+
+    data = json.loads((await media.api_media_sync("/Filmer/Movies/Gone.mkv", "i1")).body)
+
+    assert data["ok"] is True
+    assert data["missing"] is True
+    assert data["removed"] is True
+    assert "Radarr: offline" in data["message"]
+    assert _state["rows"] == []
+
+
+async def test_api_media_rescan_drops_a_missing_cached_row(monkeypatch, tmp_path):
+    from app.config import config
+    from app.jellyfin_id import _state
+
+    folder = tmp_path / "Movies"
+    folder.mkdir()
+    monkeypatch.setattr(config._settings, "path_maps", [{"from": "/Filmer", "to": str(tmp_path)}])
+    monkeypatch.setitem(_state, "rows", [{"path": "/Filmer/Movies/Gone.mkv", "id": "i1"}])
+    monkeypatch.setitem(_state, "marks", set())
+    monkeypatch.setattr("app.jellyfin_id._ID_FILE", tmp_path / "jellyfin_id.json")
+
+    fake = _FakeJellyfin()
+    monkeypatch.setattr(media, "get_client", lambda: fake)
+    monkeypatch.setattr("app.jellyfin.client.get_client", lambda: fake)
+
+    async def fake_sync_file(path, old_path="", languages=None):
+        return None
+
+    monkeypatch.setattr("app.arr.sync_file", fake_sync_file)
+
+    data = json.loads((await media.api_media_rescan("/Filmer/Movies/Gone.mkv")).body)
+
+    assert data["ok"] is True
+    assert data["missing"] is True
+    assert data["removed"] is True
+    assert _state["rows"] == []
+    assert fake.scans == [[]]
+    assert fake.deleted == [["/Filmer/Movies/Gone.mkv"]]
 
 
 # ---- the hover popup --------------------------------------------------------

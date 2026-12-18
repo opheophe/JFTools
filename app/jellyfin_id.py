@@ -148,6 +148,68 @@ def row_for_path(path: str) -> dict | None:
     return None
 
 
+def update_cached_item(item_id: str, item: dict, path: str = "") -> dict | None:
+    """Merge fresh Jellyfin item fields into its cached Movie Match row.
+
+    Called after a targeted item refresh so metadata and format columns follow
+    Jellyfin without requiring a full Fetch. Empty fields from the response
+    keep the cached value: a refresh/scan in progress must not blank the row.
+    """
+    target = next((r for r in _state["rows"] if r.get("id") == item_id), None)
+    if target is None and path:
+        target = next((r for r in _state["rows"] if r.get("path") == path), None)
+    if target is None:
+        return None
+
+    row_path = target.get("path") or path or item.get("Path") or ""
+    file = Path(row_path).name if row_path else (target.get("file") or "")
+    provider = item.get("ProviderIds") or {}
+    title = _item_title(item) or target.get("name") or ""
+    name = item.get("Name") or target.get("name") or ""
+    year = item.get("ProductionYear")
+    if year is None:
+        year = target.get("year")
+    updated = {
+        **target,
+        "id": item.get("Id") or target.get("id") or item_id,
+        "type": item.get("Type") or target.get("type") or "",
+        "path": row_path,
+        "file": file,
+        "name": name,
+        "series": item.get("SeriesName") or target.get("series") or "",
+        "series_id": item.get("SeriesId") or target.get("series_id") or "",
+        "display": _item_display(item) if item.get("Name") else target.get("display") or name,
+        "year": year,
+        "added": (item.get("DateCreated") or target.get("added") or "")[:10],
+        "imdb": provider.get("Imdb") or target.get("imdb") or "",
+        "tmdb": provider.get("Tmdb") or target.get("tmdb") or "",
+        "match": name_match_score(clean_release_tags(file), title, year),
+        "year_match": year_match_category(row_path, year),
+    }
+    fmt = _compact_format(item)
+    old_fmt = target.get("fmt") if isinstance(target.get("fmt"), dict) else None
+    if fmt:
+        if old_fmt:
+            # A refresh still in progress can report a source without streams;
+            # keep the cached or ffprobe'd video/audio until Jellyfin fills it.
+            fmt = {
+                **old_fmt,
+                **fmt,
+                "c": fmt.get("c") or old_fmt.get("c") or "",
+                "v": fmt.get("v") or old_fmt.get("v"),
+                "a": fmt.get("a") or old_fmt.get("a") or [],
+            }
+        updated["fmt"] = fmt
+    elif old_fmt:
+        updated["fmt"] = old_fmt
+
+    if updated != target:
+        target.clear()
+        target.update(updated)
+        _save_state()
+    return target
+
+
 def _keep_probed_formats(previous: list[dict], fresh: list[dict]) -> None:
     """Carry an ffprobe'd format into a fresh fetch, in place on ``fresh``.
 
