@@ -61,22 +61,39 @@ function idJellyfinName(r) {
   return r.display || r.name || "";
 }
 
-// Count files per displayed Jellyfin name across every fetched row, not just
-// the rows left by the other filters, so Single/Multiple never changes as
-// other filters are toggled.
+// Identity keys used to tell duplicate copies from two different titles that
+// merely share a displayed name (e.g. two movies called "Succubus (2024)").
+// Known provider IDs win; rows with none fall back to their displayed name.
+function idIdentityKeys(r) {
+  const keys = [];
+  const imdb = String(r.imdb || "").trim().toLowerCase();
+  const tmdb = String(r.tmdb || "").trim();
+  if (imdb) keys.push("imdb:" + imdb);
+  if (tmdb) keys.push("tmdb:" + tmdb);
+  if (!keys.length) {
+    const name = idJellyfinName(r);
+    if (name) keys.push("name:" + name);
+  }
+  return keys;
+}
+
+// Count files per identity across every fetched row, not just the rows left
+// by the other filters, so Single/Multiple never changes as other filters are
+// toggled.
 function idBuildNameCounts() {
   const counts = new Map();
   ID.rows.forEach((r) => {
-    const name = idJellyfinName(r);
-    if (!name) return;
-    counts.set(name, (counts.get(name) || 0) + 1);
+    idIdentityKeys(r).forEach((key) => {
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
   });
   ID.nameCounts = counts;
 }
 
 function idMultiBucket(r) {
-  const name = idJellyfinName(r);
-  return name && (ID.nameCounts.get(name) || 0) > 1 ? "Multiple" : "Single";
+  return idIdentityKeys(r).some((key) => (ID.nameCounts.get(key) || 0) > 1)
+    ? "Multiple"
+    : "Single";
 }
 
 function idVisible() {
