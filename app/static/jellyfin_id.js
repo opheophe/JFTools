@@ -61,19 +61,18 @@ function idJellyfinName(r) {
   return r.display || r.name || "";
 }
 
-// Identity keys used to tell duplicate copies from two different titles that
-// merely share a displayed name (e.g. two movies called "Succubus (2024)").
-// Known provider IDs win; rows with none fall back to their displayed name.
+// Identity keys for duplicate files: the displayed Jellyfin name together
+// with a provider ID. Distinct movies with the same name stay separate when
+// their IDs differ, and the same movie under a different name (for example a
+// movie and its TV special) does not count as another file for that name.
 function idIdentityKeys(r) {
+  const name = idJellyfinName(r);
   const keys = [];
   const imdb = String(r.imdb || "").trim().toLowerCase();
   const tmdb = String(r.tmdb || "").trim();
-  if (imdb) keys.push("imdb:" + imdb);
-  if (tmdb) keys.push("tmdb:" + tmdb);
-  if (!keys.length) {
-    const name = idJellyfinName(r);
-    if (name) keys.push("name:" + name);
-  }
+  if (imdb) keys.push("name:" + name + "|imdb:" + imdb);
+  if (tmdb) keys.push("name:" + name + "|tmdb:" + tmdb);
+  if (!keys.length && name) keys.push("name:" + name);
   return keys;
 }
 
