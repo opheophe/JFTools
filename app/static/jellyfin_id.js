@@ -4,7 +4,8 @@ const ID = {
   rows: [], marks: new Set(), jellyfin: "", radarr: "", sonarr: "",
   arr: { radarr: false, sonarr: false }, fileMgmt: false,
   fetched: false, page: 1, sort: { col: null, dir: 1 },
-  filters: { lib: [], type: [], ok: [], match: [], ymatch: [], file: "", jf: "" },
+  filters: { lib: [], type: [], multi: [], ok: [], match: [], ymatch: [], file: "", jf: "" },
+  nameCounts: new Map(),
   ms: {},
 };
 
@@ -50,10 +51,33 @@ function idBuildActions(r) {
 }
 
 const MATCH_OPTIONS = ["0-20", "20-40", "40-60", "60-80", "80-99", "100"].map((v) => ({ value: v, label: v }));
+const MULTI_OPTIONS = ["Single", "Multiple"].map((v) => ({ value: v, label: v }));
 const OK_OPTIONS = [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }];
 const YMATCH_OPTIONS = ["No year", "Correct", "+/-1 year", "Mismatch"].map((v) => ({ value: v, label: v }));
 
 // ---- filtering -------------------------------------------------------------
+
+function idJellyfinName(r) {
+  return r.display || r.name || "";
+}
+
+// Count files per displayed Jellyfin name across every fetched row, not just
+// the rows left by the other filters, so Single/Multiple never changes as
+// other filters are toggled.
+function idBuildNameCounts() {
+  const counts = new Map();
+  ID.rows.forEach((r) => {
+    const name = idJellyfinName(r);
+    if (!name) return;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  });
+  ID.nameCounts = counts;
+}
+
+function idMultiBucket(r) {
+  const name = idJellyfinName(r);
+  return name && (ID.nameCounts.get(name) || 0) > 1 ? "Multiple" : "Single";
+}
 
 function idVisible() {
   const f = ID.filters;
@@ -62,6 +86,7 @@ function idVisible() {
   return ID.rows.filter((r) => {
     if (f.lib.length && !f.lib.includes(r.library)) return false;
     if (f.type.length && !f.type.includes(r.type)) return false;
+    if (f.multi.length && !f.multi.includes(idMultiBucket(r))) return false;
     if (f.match.length && !f.match.some((range) => idInRanges(r.match, [range]))) return false;
     if (f.ymatch.length && !f.ymatch.includes(r.year_match || "")) return false;
     if (fileRe && !fileRe.test(r.file)) return false;
@@ -87,6 +112,9 @@ function loadFilters() {
     if (f && typeof f === "object") {
       ID.filters.lib = Array.isArray(f.lib) ? f.lib : [];
       ID.filters.type = Array.isArray(f.type) ? f.type : [];
+      ID.filters.multi = Array.isArray(f.multi)
+        ? f.multi.filter((v) => v === "Single" || v === "Multiple")
+        : [];
       ID.filters.ok = Array.isArray(f.ok) ? f.ok : [];
       ID.filters.match = Array.isArray(f.match) ? f.match : [];
       ID.filters.ymatch = Array.isArray(f.ymatch) ? f.ymatch : [];
@@ -268,6 +296,7 @@ async function idToggleMark(id, marked) {
 function applyFilterUI() {
   ID.ms.lib.setValues(ID.filters.lib);
   ID.ms.type.setValues(ID.filters.type);
+  ID.ms.multi.setValues(ID.filters.multi);
   ID.ms.ok.setValues(ID.filters.ok);
   ID.ms.match.setValues(ID.filters.match);
   ID.ms.ymatch.setValues(ID.filters.ymatch);
@@ -287,6 +316,7 @@ async function idLoad() {
   try {
     const data = await getJSON("/api/jellyfin-id/items");
     ID.rows = data.rows || [];
+    idBuildNameCounts();
     ID.marks = new Set(data.marks || []);
     ID.jellyfin = data.jellyfin_url || "";
     ID.radarr = data.radarr_url || "";
@@ -357,6 +387,9 @@ function bindIdControls() {
   ID.ms.type = MultiSelect(document.getElementById("id-type"), [], (vals) => {
     ID.filters.type = vals; onFilter();
   });
+  ID.ms.multi = MultiSelect(document.getElementById("id-multi"), MULTI_OPTIONS, (vals) => {
+    ID.filters.multi = vals; onFilter();
+  });
   ID.ms.ok = MultiSelect(document.getElementById("id-ok"), OK_OPTIONS, (vals) => {
     ID.filters.ok = vals; onFilter();
   });
@@ -393,6 +426,9 @@ document.addEventListener("DOMContentLoaded", () => {
       ID.filters = {
         lib: Array.isArray(f.lib) ? f.lib : [],
         type: Array.isArray(f.type) ? f.type : [],
+        multi: Array.isArray(f.multi)
+          ? f.multi.filter((v) => v === "Single" || v === "Multiple")
+          : [],
         ok: Array.isArray(f.ok) ? f.ok : [],
         match: Array.isArray(f.match) ? f.match : [],
         ymatch: Array.isArray(f.ymatch) ? f.ymatch : [],
