@@ -337,7 +337,7 @@ button.btn-danger:hover, a.btn.btn-danger:hover { border-color: var(--danger); b
 /* Library tags in the Users table (Access column). Each library's hue comes
    from its position in Jellyfin's library list, so the same library keeps the
    same colour for every user without any per-library configuration. */
-.access-cell { min-width: 9rem; }
+.access-cell { width: 10rem; max-width: 10rem; white-space: normal; }
 .access-tags { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .access-chip {
   display: inline-flex; align-items: center; gap: 0.35rem;
@@ -346,7 +346,8 @@ button.btn-danger:hover, a.btn.btn-danger:hover { border-color: var(--danger); b
   border-radius: 999px;
   background: hsl(var(--access-hue) 70% 60% / 0.12);
   color: hsl(var(--access-hue) 75% 74%);
-  font-size: 0.72rem; font-weight: 600; line-height: 1.4; white-space: nowrap;
+  font-size: 0.72rem; font-weight: 600; line-height: 1.4;
+  white-space: normal; overflow-wrap: anywhere; max-width: 100%;
 }
 .access-chip .access-dot {
   width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;

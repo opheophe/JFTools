@@ -139,8 +139,6 @@ function renderUsers() {
     const tr = el("tr", { class: "user-row" });
     tr.appendChild(el("td", { text: u.name }));
 
-    tr.appendChild(renderAccess(u));
-
     tr.appendChild(renderStatus(u));
 
     tr.appendChild(el("td", { class: "muted", text: fmtDate(u.last_login) }));
@@ -180,6 +178,8 @@ function renderUsers() {
     } else {
       tr.appendChild(el("td", { class: "muted", text: "—" }));
     }
+
+    tr.appendChild(renderAccess(u));
 
     // Clicking the row opens the history, so the pill stops the click from
     // bubbling up while it opens the library dialog.
