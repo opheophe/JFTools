@@ -349,3 +349,104 @@ async def test_user_libraries_save_maps_forbidden_to_a_hint(monkeypatch):
 
     assert response.status_code == 502
     assert "admin API key" in response.json()["error"]
+
+
+# ---- access column data -----------------------------------------------------
+
+
+class _UsersClient:
+    def __init__(self, users, libraries):
+        self.users = users
+        self.libraries = libraries
+
+    async def get_users(self):
+        return self.users
+
+    async def get_sessions(self):
+        return []
+
+    async def get_libraries(self):
+        return self.libraries
+
+
+def _users_client():
+    return _UsersClient(
+        users=[
+            {
+                "Id": "u1",
+                "Name": "alice",
+                "Policy": {"EnableAllFolders": False, "EnabledFolders": ["lib2"]},
+            },
+            {
+                "Id": "u2",
+                "Name": "bob",
+                "Policy": {"EnableAllFolders": True},
+            },
+        ],
+        libraries=[
+            {"Name": "Filmer", "ItemId": "lib1", "CollectionType": "movies"},
+            {"Name": "Serier", "ItemId": "lib2", "CollectionType": "tvshows"},
+        ],
+    )
+
+
+async def _get_users(monkeypatch, fake):
+    from app.main import app
+    from app.web import require_login
+
+    monkeypatch.setattr(users, "get_client", lambda: fake)
+    monkeypatch.setattr(users, "_maybe_start_fetch", lambda: None)
+    app.dependency_overrides[require_login] = lambda: "tester"
+    try:
+        async with _api_client() as client:
+            return await client.get("/api/users")
+    finally:
+        app.dependency_overrides.pop(require_login, None)
+
+
+def test_user_access_lists_granted_library_ids_in_library_order():
+    libraries = [{"id": "lib1"}, {"id": "lib2"}, {"id": "lib3"}]
+
+    assert users._user_access({"EnabledFolders": ["lib3", "lib1"]}, libraries) == [
+        "lib1",
+        "lib3",
+    ]
+    assert users._user_access({"EnableAllFolders": True}, libraries) == [
+        "lib1",
+        "lib2",
+        "lib3",
+    ]
+    assert users._user_access({}, libraries) == []
+
+
+async def test_users_api_includes_each_users_library_access(monkeypatch):
+    response = await _get_users(monkeypatch, _users_client())
+
+    data = response.json()
+    assert data["ok"] is True
+    assert data["libraries"] == [
+        {"id": "lib1", "name": "Filmer", "type": "movies"},
+        {"id": "lib2", "name": "Serier", "type": "tvshows"},
+    ]
+    by_name = {u["name"]: u for u in data["users"]}
+    assert by_name["alice"]["access"] == ["lib2"]
+    assert by_name["bob"]["access"] == ["lib1", "lib2"]
+
+
+async def test_users_api_survives_a_library_lookup_failure(monkeypatch):
+    from app.jellyfin.client import JellyfinError
+
+    class NoLibraries(_UsersClient):
+        async def get_libraries(self):
+            raise JellyfinError("Jellyfin returned HTTP 500.")
+
+    monkeypatch.setattr(users, "log", lambda *a: None)
+
+    data = (await _get_users(monkeypatch, NoLibraries(
+        users=[{"Id": "u1", "Name": "alice", "Policy": {"EnableAllFolders": True}}],
+        libraries=[],
+    ))).json()
+
+    assert data["ok"] is True
+    assert data["libraries"] == []
+    assert data["users"][0]["access"] == []

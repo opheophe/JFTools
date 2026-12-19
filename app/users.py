@@ -94,6 +94,16 @@ def _pick_status(sessions: list[dict]) -> tuple[str, dict | None]:
     return "idle", newest
 
 
+def _user_access(policy: dict, libraries: list[dict]) -> list[str]:
+    """Library IDs a user's policy grants, in Jellyfin's library order."""
+    if not isinstance(policy, dict):
+        return []
+    if policy.get("EnableAllFolders"):
+        return [lib["id"] for lib in libraries]
+    enabled = set(policy.get("EnabledFolders") or [])
+    return [lib["id"] for lib in libraries if lib["id"] in enabled]
+
+
 # ---- persistence ------------------------------------------------------------
 
 
@@ -284,6 +294,14 @@ async def api_users(request: Request, user: str = Depends(require_login)):
     except JellyfinError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
+    try:
+        libraries = _library_rows(await client.get_libraries())
+    except JellyfinError as exc:
+        # Library tags are a convenience; a failure here must not hide the
+        # user list and presence information.
+        libraries = []
+        log("Jellyfin", "WARN", f"Could not load libraries for user access: {exc}")
+
     # A user can be connected from several devices at once (e.g. a TV playing
     # and a phone browsing), so keep every session rather than the last one.
     sessions_by_user: dict[str, list[dict]] = {}
@@ -327,6 +345,7 @@ async def api_users(request: Request, user: str = Depends(require_login)):
                 "last_seen": (sess or {}).get("LastActivityDate"),
                 "last_login": u.get("LastLoginDate") or u.get("LastActivityDate"),
                 "last_watched": last_watched,
+                "access": _user_access(u.get("Policy") or {}, libraries),
                 "active": active,
             }
         )
@@ -337,6 +356,7 @@ async def api_users(request: Request, user: str = Depends(require_login)):
         {
             "ok": True,
             "users": result,
+            "libraries": libraries,
             "last_sync": _state["last_sync"],
             "fetching": _fetch["status"] == "running",
             "fetch_error": _fetch.get("error"),

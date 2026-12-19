@@ -1,6 +1,8 @@
 "use strict";
 
 let USERS = [];
+let LIBRARIES = [];
+let LIB_BY_ID = new Map();
 let selectedUserId = null;
 let LAST_SYNC = null;
 let ageTimer = null;
@@ -35,6 +37,34 @@ function renderStatus(u) {
   // Show which device Jellyfin has the session on. Without it, "Online" gives
   // no clue whether it is the TV left on standby or a ghost login.
   if (u.device) cell.appendChild(el("div", { class: "status-device muted", text: u.device }));
+  return cell;
+}
+
+// Each library gets a hue from its position in Jellyfin's library list. No
+// per-library colour settings are needed, and the same library keeps its colour
+// for every user.
+function accessHue(libId) {
+  const index = LIBRARIES.findIndex((lib) => lib.id === libId);
+  const count = Math.max(LIBRARIES.length, 1);
+  return Math.round((205 + (index < 0 ? 0 : index) * 360 / count) % 360);
+}
+
+function renderAccess(u) {
+  const cell = el("td", { class: "access-cell" });
+  const libs = (u.access || []).map((id) => LIB_BY_ID.get(id)).filter(Boolean);
+  if (!libs.length) {
+    cell.appendChild(el("span", { class: "muted", text: "None" }));
+    return cell;
+  }
+  const tags = el("div", { class: "access-tags" });
+  libs.forEach((lib) => {
+    const chip = el("span", { class: "access-chip", title: "Library: " + lib.name });
+    chip.style.setProperty("--access-hue", accessHue(lib.id));
+    chip.appendChild(el("span", { class: "access-dot" }));
+    chip.appendChild(el("span", { text: lib.name }));
+    tags.appendChild(chip);
+  });
+  cell.appendChild(tags);
   return cell;
 }
 
@@ -78,17 +108,19 @@ async function loadUsers() {
     const data = await getJSON("/api/users");
     if (!data.ok) {
       body.innerHTML = "";
-      body.appendChild(el("tr", {}, [el("td", { colspan: "6", class: "error", text: data.error })]));
+      body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "error", text: data.error })]));
       setUpdated(data.last_sync, false, data.error || "Failed to load users.");
       return;
     }
     USERS = data.users || [];
+    LIBRARIES = data.libraries || [];
+    LIB_BY_ID = new Map(LIBRARIES.map((lib) => [lib.id, lib]));
     renderUsers();
     setUpdated(data.last_sync, data.fetching, data.fetch_error);
     if (data.fetching) pollUsersUntilDone();
   } catch (err) {
     body.innerHTML = "";
-    body.appendChild(el("tr", {}, [el("td", { colspan: "6", class: "error", text: String(err) })]));
+    body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "error", text: String(err) })]));
   } finally {
     LOADING = false;
   }
@@ -100,12 +132,14 @@ function renderUsers() {
   const body = document.getElementById("users-body");
   body.innerHTML = "";
   if (USERS.length === 0) {
-    body.appendChild(el("tr", {}, [el("td", { colspan: "6", class: "muted", text: "No users." })]));
+    body.appendChild(el("tr", {}, [el("td", { colspan: "7", class: "muted", text: "No users." })]));
     return;
   }
   USERS.forEach((u) => {
     const tr = el("tr", { class: "user-row" });
     tr.appendChild(el("td", { text: u.name }));
+
+    tr.appendChild(renderAccess(u));
 
     tr.appendChild(renderStatus(u));
 
