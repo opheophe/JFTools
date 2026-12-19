@@ -90,6 +90,7 @@ def test_item_details_shapes_fields():
             {"Name": "Timothée C.", "Type": "Actor"},
         ],
         "ImageTags": {"Primary": "p"},
+        "ProviderIds": {"Imdb": "tt1160419"},
     })
     assert d["name"] == "Dune"
     assert d["overview"] == "A mythic hero."
@@ -98,6 +99,12 @@ def test_item_details_shapes_fields():
     assert d["directors"] == ["Denis V."]
     assert d["cast"] == ["Timothée C."]
     assert d["images"]["primary"] == {"item_id": "m1", "tag": "p"}
+    assert d["imdb"] == "tt1160419"
+
+
+def test_item_details_without_an_imdb_id():
+    d = _item_details({"Type": "Movie", "Name": "Unknown"})
+    assert d["imdb"] == ""
 
 
 def test_item_details_episode_numbering():

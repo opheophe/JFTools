@@ -51,6 +51,7 @@ _USER_ITEM_FIELDS = ",".join(
         "ParentThumbItemId",
         "ParentThumbImageTags",
         "Path",
+        "ProviderIds",
     ]
 )
 
@@ -146,6 +147,7 @@ def _item_details(it: dict) -> dict:
         "cast": [p.get("Name") for p in people if p.get("Type") == "Actor" and p.get("Name")][:6],
         "images": _image_refs(it),
         "path": it.get("Path") or "",
+        "imdb": (it.get("ProviderIds") or {}).get("Imdb") or "",
     }
 
 

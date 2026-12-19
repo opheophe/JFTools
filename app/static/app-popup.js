@@ -219,6 +219,21 @@ function renderPopup(resp, desc) {
   }
 
   const links = el("div", { class: "pop-links" });
+  // Prefer the exact IMDb title when Jellyfin knows it; otherwise fall back to
+  // an IMDb search by the series/movie name and year.
+  const imdbId = String(item.imdb || "").trim();
+  const imdbTitle = item.series || item.name || "";
+  const imdbHref = /^tt\d+$/i.test(imdbId)
+    ? "https://www.imdb.com/title/" + imdbId.toLowerCase() + "/"
+    : "https://www.imdb.com/find/?q=" + encodeURIComponent(imdbTitle + (yr ? " " + yr : ""));
+  links.appendChild(el("a", {
+    class: "pop-link",
+    href: imdbHref,
+    target: "_blank",
+    rel: "noopener",
+    text: "IMDb",
+    title: imdbId ? "Open on IMDb" : "Search IMDb for " + imdbTitle,
+  }));
   if (resp.jellyfin_url && item.name) {
     const href = resp.jellyfin_url.replace(/\/+$/, "") + "/web/#/details?id=" + encodeURIComponent(desc.itemId);
     links.appendChild(el("a", { class: "pop-link", href: href, target: "_blank", rel: "noopener", text: "Open in Jellyfin" }));
