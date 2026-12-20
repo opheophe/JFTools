@@ -27,6 +27,9 @@ from .paths import arr_mapping, has_arr_mapping
 # kept in memory before it is refetched. It is small (a few MB), so the cache is
 # cheap and spares a full list request on every subtitle rename.
 _SERIES_TTL = 30 * 60
+# Radarr's movie list is bigger, but the Search page needs each movie's
+# original language; a short cache keeps that lookup off the per-row path.
+_MOVIE_TTL = 30 * 60
 
 # A file path is walked up at most this many levels to find the movie/series
 # folder (file → season folder → series folder → library root).
@@ -169,6 +172,11 @@ class ArrClient:
         result = await self._get("/api/v3/series")
         return result if isinstance(result, list) else []
 
+    async def movies(self) -> list:
+        """Radarr only: every movie (used to build the language index)."""
+        result = await self._get("/api/v3/movie")
+        return result if isinstance(result, list) else []
+
     async def languages(self) -> list:
         """Every language resource the app knows (``{id, name, nameLower}``)."""
         result = await self._get("/api/v3/language")
@@ -204,6 +212,9 @@ class ArrClient:
 # it only changes when series are added/removed in Sonarr, which is rare.
 
 _series_cache: dict[tuple[str, str, str], tuple[float, dict[str, dict]]] = {}
+
+# Radarr original languages, indexed by TMDb id and mapped movie folder.
+_movie_cache: dict[tuple[str, str, str], tuple[float, dict]] = {}
 
 # Language resources by lowercased display name, also cached hourly.
 _language_cache: dict[tuple[str, str, str], tuple[float, dict[str, dict]]] = {}
@@ -258,6 +269,118 @@ def _match_series(index: dict[str, dict], mapped: str) -> dict | None:
         if _is_ancestor(spath, mapped) and len(spath) > best_len:
             best, best_len = series, len(spath)
     return best
+
+
+def _original_language_name(item: dict) -> str:
+    """Canonical display name of an arr item's ``originalLanguage``, or ``""``."""
+    raw = item.get("originalLanguage") if isinstance(item, dict) else None
+    if isinstance(raw, dict):
+        raw = raw.get("name")
+    name = language_name(str(raw or "").strip())
+    return "" if name == "Unknown" else name
+
+
+async def _movie_index(client: ArrClient) -> dict:
+    """Radarr original languages keyed by TMDb id and normalized movie folder."""
+    cache_key = ("radarr", client.base_url, client.api_key)
+    now = time.monotonic()
+    cached = _movie_cache.get(cache_key)
+    if cached and now - cached[0] < _MOVIE_TTL:
+        return cached[1]
+    by_tmdb: dict[str, str] = {}
+    by_path: dict[str, str] = {}
+    for item in await client.movies():
+        if not isinstance(item, dict):
+            continue
+        name = _original_language_name(item)
+        if not name:
+            continue
+        tmdb = str(item.get("tmdbId") or "").strip()
+        if tmdb:
+            by_tmdb[tmdb] = name
+        path = _norm(item.get("path") or "")
+        if path:
+            by_path[path] = name
+    index = {"by_tmdb": by_tmdb, "by_path": by_path}
+    _movie_cache[cache_key] = (now, index)
+    return index
+
+
+def _movie_language_for_row(row: dict, index: dict, maps) -> str:
+    tmdb = str(row.get("tmdb") or "").strip()
+    if tmdb:
+        name = index["by_tmdb"].get(tmdb)
+        if name:
+            return name
+    mapped, matched = arr_mapping(row.get("path") or "", maps, "radarr")
+    if has_arr_mapping(maps, "radarr") and not matched:
+        return ""
+    for candidate in _ancestors(mapped):
+        name = index["by_path"].get(candidate)
+        if name:
+            return name
+    return ""
+
+
+def _series_language_for_row(row: dict, index: dict, maps) -> str:
+    mapped, matched = arr_mapping(row.get("path") or "", maps, "sonarr")
+    if has_arr_mapping(maps, "sonarr") and not matched:
+        return ""
+    series = _match_series(index, mapped)
+    return _original_language_name(series) if series else ""
+
+
+async def original_languages(rows: list[dict]) -> dict[str, dict]:
+    """Map Jellyfin paths to the Radarr/Sonarr original language for each row.
+
+    The arr lists are cached, so a Search page load costs no per-row requests.
+    An unconfigured or unreachable app is skipped; rows simply get no language.
+    """
+    if not rows:
+        return {}
+    maps = config.settings.path_maps
+
+    async def load_radarr():
+        if not configured("radarr"):
+            return None
+        try:
+            return await _movie_index(_client("radarr"))
+        except ArrError as exc:
+            log("Arr", "WARN", f"Radarr language lookup failed: {exc}")
+            return None
+
+    async def load_sonarr():
+        if not configured("sonarr"):
+            return None
+        try:
+            return await _series_index(_client("sonarr"))
+        except ArrError as exc:
+            log("Arr", "WARN", f"Sonarr language lookup failed: {exc}")
+            return None
+
+    radarr_index, series_index = await asyncio.gather(load_radarr(), load_sonarr())
+    out: dict[str, dict] = {}
+    for row in rows:
+        path = row.get("path") or ""
+        if not path or path in out:
+            continue
+        kind = row.get("type") or ""
+        name = ""
+        source = ""
+        if radarr_index is not None and kind in ("Movie", "Video"):
+            name = _movie_language_for_row(row, radarr_index, maps)
+            source = "radarr"
+        elif series_index is not None and kind == "Episode":
+            name = _series_language_for_row(row, series_index, maps)
+            source = "sonarr"
+        if not name:
+            continue
+        out[path] = {
+            "name": name,
+            "family": language_family(name),
+            "source": source,
+        }
+    return out
 
 
 async def _find_radarr(client: ArrClient, mapped: str, tmdb: str) -> dict | None:

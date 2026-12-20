@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .languages import language_family
 from .subtitle_lang import (
     _SUBTITLE_NOISE_TOKENS,
     _language_from_text,
@@ -156,8 +157,14 @@ def _refresh_audio_track(track: dict) -> dict:
         lang = _language_from_text(track["title"]) or "Unknown"
     refreshed = {**track, "lang": lang}
     refreshed["name"] = _audio_line(refreshed)
-    if lang == track.get("lang") and refreshed["name"] == track.get("name"):
+    family = language_family(lang)
+    if (
+        lang == track.get("lang")
+        and refreshed["name"] == track.get("name")
+        and family == track.get("family")
+    ):
         return track
+    refreshed["family"] = family
     return refreshed
 
 # ---- ffprobe -----------------------------------------------------------------
@@ -236,6 +243,7 @@ def _probe_streams(
             track = {
                 "index": s.get("index"),
                 "lang": lang,
+                "family": language_family(lang),
                 "code": code,
                 "title": title,
                 "codec": s.get("codec_name") or "",

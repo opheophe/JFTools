@@ -450,6 +450,14 @@ async def jellyfin_id_items(request: Request, user: str = Depends(require_login)
     )
 
 
+@router.get("/api/jellyfin-id/languages")
+async def jellyfin_id_languages(request: Request, user: str = Depends(require_login)):
+    """Radarr/Sonarr original languages for the cached Search rows, by path."""
+    from .arr import original_languages
+
+    return JSONResponse({"ok": True, "languages": await original_languages(_state["rows"])})
+
+
 @router.post("/api/jellyfin-id/refresh")
 async def jellyfin_id_refresh(request: Request, user: str = Depends(require_login)):
     # Routed through the scheduler job so a manual fetch is tracked in the

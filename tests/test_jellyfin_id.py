@@ -283,6 +283,34 @@ async def test_items_payload_reports_preferred_languages_and_fresh_flags(monkeyp
         app.dependency_overrides.pop(require_login, None)
 
 
+async def test_languages_payload_returns_arr_languages_for_cached_rows(monkeypatch):
+    import app.arr as arr
+
+    app.dependency_overrides[require_login] = lambda: "tester"
+    try:
+        rows = [{"path": "/x.mkv", "type": "Movie", "tmdb": "1671"}]
+        monkeypatch.setattr(jid, "_state", {"rows": rows})
+
+        async def fake_languages(seen):
+            assert seen == rows
+            return {"/x.mkv": {"name": "English", "family": "English", "source": "radarr"}}
+
+        monkeypatch.setattr(arr, "original_languages", fake_languages)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/jellyfin-id/languages")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "ok": True,
+            "languages": {
+                "/x.mkv": {"name": "English", "family": "English", "source": "radarr"},
+            },
+        }
+    finally:
+        app.dependency_overrides.pop(require_login, None)
+
+
 async def test_run_fetch_cancelled_leaves_non_running_status(monkeypatch):
     started = asyncio.Event()
 

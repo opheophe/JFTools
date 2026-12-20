@@ -375,8 +375,25 @@ def test_scans_map_refreshes_audio_names_from_cached_titles(monkeypatch):
     entry = sub.scans_map(["English"])["/x.mkv"]
 
     assert entry["audio"][0]["name"] == "English — RiffTrax (Opus stereo)*"
+    assert entry["audio"][0]["family"] == "English"
     # The refresh is for display only; the store is updated by the next scan.
     assert sub._state["files"]["/x.mkv"]["audio"][0]["name"] == "English (Opus stereo)*"
+
+
+def test_refresh_audio_track_adds_the_language_family():
+    import app.media_probe as probe
+
+    track = {
+        "index": 1, "lang": "Norwegian Bokmål", "name": "Norwegian Bokmål (AAC stereo)",
+        "code": "nob", "title": "", "codec": "aac",
+        "channels": 2, "layout": "stereo", "default": False,
+    }
+
+    refreshed = probe._refresh_audio_track(track)
+
+    assert refreshed["family"] == "Norwegian"
+    # The stored entry is not modified.
+    assert "family" not in track
 
 
 def test_load_state_marks_old_unknown_languages_for_one_reprobe(

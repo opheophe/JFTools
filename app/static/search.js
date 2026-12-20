@@ -3,7 +3,7 @@
 const SE = {
   rows: [], jellyfin: "", radarr: "", sonarr: "",
   arr: { radarr: false, sonarr: false }, fileMgmt: false,
-  scans: {}, subtitlesOk: new Set(),
+  scans: {}, langs: {}, subtitlesOk: new Set(),
   fetched: false, page: 1, sort: { col: null, dir: 1 },
   focus: null,
   filters: { lib: [], type: [], file: "", jf: "", fav: [], subs: [], subsRe: "", audio: [], audioRe: "", subsok: [] },
@@ -105,11 +105,27 @@ const SUBS_PREDS = {
   scanned: (st) => st === "scanned",
 };
 
-// Audio filter: what the scan found for a file. "Probe failed" covers the three
-// error labels the Audio column shows (Not reachable, Not a file, ffprobe
-// error); "Not scanned" is reserved for files the scan has not attempted yet.
-const AUDIO_OPTIONS = ["No track", "Single track", "Multi track", "Not scanned", "Probe failed"]
-  .map((v) => ({ value: v, label: v }));
+// Audio filter: each section is exhaustive and its options are mutually
+// exclusive. "Probe failed" covers the three error labels the Audio column
+// shows (Not reachable, Not a file, ffprobe error); "Not scanned" is reserved
+// for files the scan has not attempted yet. Movie language is the original
+// language Radarr/Sonarr keep for the movie or series.
+const AUDIO_OPTIONS = [
+  { section: "Error" },
+  { value: "No error", label: "No error" },
+  { value: "Not scanned", label: "Not scanned" },
+  { value: "Probe failed", label: "Probe failed" },
+  { section: "Tracks" },
+  { value: "No track", label: "No track" },
+  { value: "Single track", label: "Single track" },
+  { value: "Multi track", label: "Multi track" },
+  { value: "Unknown", label: "Unknown" },
+  { section: "Movie language" },
+  { value: "Matches language", label: "Matches language" },
+  { value: "Doesn't match", label: "Doesn't match" },
+  { value: "Match unknown", label: "Match unknown" },
+  { value: "No movie language", label: "No movie language" },
+];
 
 function seScanEntry(r) { return SE.scans[r.path] || null; }
 function seSubsEntry(r) { return seScanEntry(r); }
@@ -175,18 +191,57 @@ function seAudioText(r) {
   return { text, title: text };
 }
 
+function seMovieLang(r) { return SE.langs[r.path] || null; }
+
+function seAudioProbed(e) {
+  return !!(e && e.scanned && !e.folder && !e.error);
+}
+
+function seTrackMatchesLang(track, lang) {
+  return !!(
+    track && lang && track.family && track.family !== "Unknown"
+    && track.family === lang.family
+  );
+}
+
+function seAudioMatchesMovieLang(r, value) {
+  const lang = seMovieLang(r);
+  if (value === "No movie language") return !lang;
+  if (!lang) return false;
+  const e = seScanEntry(r);
+  const probed = seAudioProbed(e);
+  const tracks = (e && e.audio) || [];
+  if (value === "Match unknown") {
+    if (!probed) return true;
+    if (!tracks.length) return false;
+    if (tracks.some((t) => seTrackMatchesLang(t, lang))) return false;
+    return tracks.some((t) => !t.family || t.family === "Unknown");
+  }
+  if (!probed) return false;
+  const matched = tracks.some((t) => seTrackMatchesLang(t, lang));
+  if (value === "Matches language") return matched;
+  if (value === "Doesn't match") {
+    if (matched) return false;
+    if (!tracks.length) return true;
+    return !tracks.some((t) => !t.family || t.family === "Unknown");
+  }
+  return false;
+}
+
 // A row matches when *any* selected audio option matches, like the other
 // multiselects. The audio regex is applied separately (ANDed) in seVisible().
 function seAudioMatch(r, value) {
   const e = seScanEntry(r);
-  if (e && e.folder) return false;
   const tracks = (e && e.audio) || [];
+  const probed = seAudioProbed(e);
+  if (value === "No error") return !!(e && e.scanned && !e.error);
   if (value === "Not scanned") return !e || (!e.scanned && !e.error);
   if (value === "Probe failed") return !!(e && e.error);
-  if (value === "No track") return !!(e && e.scanned) && tracks.length === 0;
-  if (value === "Single track") return tracks.length === 1;
-  if (value === "Multi track") return tracks.length > 1;
-  return false;
+  if (value === "No track") return probed && tracks.length === 0;
+  if (value === "Single track") return probed && tracks.length === 1;
+  if (value === "Multi track") return probed && tracks.length > 1;
+  if (value === "Unknown") return !probed;
+  return seAudioMatchesMovieLang(r, value);
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -359,6 +414,7 @@ const SORTABLE = {
   subsok: (r) => (seSubsOk(r) ? 1 : 0),
   subs: (r) => { const e = seSubsEntry(r); return (e && e.subs || []).join(", "); },
   audio: (r) => seAudioText(r).text,
+  lang: (r) => { const l = seMovieLang(r); return l ? l.name : ""; },
 };
 
 function saveSort() {
@@ -428,7 +484,7 @@ function renderSeTable() {
   seRenderFocus();
 
   if (!SE.fetched) {
-    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "10", text: "Not fetched yet — click Fetch." })]));
+    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "11", text: "Not fetched yet — click Fetch." })]));
     countEl.textContent = "";
     renderPager(0);
     return;
@@ -437,7 +493,7 @@ function renderSeTable() {
     const empty = SE.focus
       ? "The linked media item is not in the fetched library list."
       : "No items match the filters.";
-    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "10", text: empty })]));
+    body.appendChild(el("tr", {}, [el("td", { class: "muted", colspan: "11", text: empty })]));
     countEl.textContent = "";
     renderPager(0);
     return;
@@ -483,6 +539,13 @@ function renderSeTable() {
 
     const audio = seAudioText(r);
     tr.appendChild(el("td", { class: "muted", text: audio.text, title: audio.title || audio.text }));
+
+    const lang = seMovieLang(r);
+    const langTd = el("td", { class: lang ? "" : "muted", text: lang ? lang.name : "—" });
+    langTd.title = lang
+      ? (lang.source === "radarr" ? "Radarr original language" : "Sonarr original language")
+      : "No Radarr/Sonarr original language";
+    tr.appendChild(langTd);
 
     tr.appendChild(seBuildActions(r));
     body.appendChild(tr);
@@ -553,8 +616,12 @@ function populateOptions() {
 async function seLoad() {
   const errEl = document.getElementById("se-error");
   try {
-    const data = await getJSON("/api/jellyfin-id/items");
+    const [data, langData] = await Promise.all([
+      getJSON("/api/jellyfin-id/items"),
+      getJSON("/api/jellyfin-id/languages").catch(() => null),
+    ]);
     SE.rows = data.rows || [];
+    SE.langs = (langData && langData.ok && langData.languages) || {};
     SE.jellyfin = data.jellyfin_url || "";
     SE.radarr = data.radarr_url || "";
     SE.sonarr = data.sonarr_url || "";

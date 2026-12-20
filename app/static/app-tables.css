@@ -148,7 +148,8 @@
 #se-table th:nth-child(6), #se-table td:nth-child(6) { width: 12%; }
 /* A compact column: two pills per line, Open/Sync then Play/Subtitles. */
 #se-table th:nth-child(9), #se-table td:nth-child(9) { width: 170px; }
-#se-table th:nth-child(10), #se-table td:nth-child(10) { width: 230px; }
+#se-table th:nth-child(10), #se-table td:nth-child(10) { width: 100px; }
+#se-table th:nth-child(11), #se-table td:nth-child(11) { width: 230px; }
 #se-table td.id-actions { overflow: visible; }
 #se-table th.sortable { cursor: pointer; user-select: none; }
 #se-table th.sortable:hover { color: var(--text); }

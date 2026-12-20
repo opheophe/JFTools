@@ -110,7 +110,9 @@ def test_probe_streams_collects_audio_and_subtitles_in_one_pass(monkeypatch):
     ]
     assert tracks[0]["index"] == 1 and tracks[0]["default"] is True
     assert tracks[0]["title"] == "RiffTrax"
+    assert tracks[0]["family"] == "English"
     assert tracks[1]["code"] == "swe"
+    assert tracks[1]["family"] == "Swedish"
     assert subs == [{
         "index": 3, "lang": "English", "name": "English",
         "code": "eng", "title": "",

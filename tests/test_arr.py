@@ -456,12 +456,116 @@ class _LinkArr:
 @pytest.fixture(autouse=True)
 def _fresh_arr_caches():
     arr._series_cache.clear()
+    arr._movie_cache.clear()
     arr._link_cache.clear()
     arr._language_cache.clear()
     yield
     arr._series_cache.clear()
+    arr._movie_cache.clear()
     arr._link_cache.clear()
     arr._language_cache.clear()
+
+
+class _LanguageArr:
+    """Fake arr client exposing the language lists only."""
+
+    def __init__(self, kind, fail=False):
+        self.kind = kind
+        self.fail = fail
+        self.calls = 0
+        self.base_url = "http://r:7878" if kind == "radarr" else "http://s:8989"
+        self.api_key = "k"
+
+    async def movies(self):
+        self.calls += 1
+        if self.fail:
+            raise arr.ArrError("Radarr offline")
+        return [
+            {
+                "id": 1, "tmdbId": 1671, "path": "/movies/2 Guns (2013)",
+                "originalLanguage": {"id": 1, "name": "English"},
+            },
+            {
+                "id": 2, "tmdbId": 42, "path": "/movies/Norwegian Film (2020)",
+                "originalLanguage": {"id": 2, "name": "Norwegian"},
+            },
+        ]
+
+    async def series(self):
+        self.calls += 1
+        if self.fail:
+            raise arr.ArrError("Sonarr offline")
+        return [
+            {
+                "id": 163, "path": "/tv/Blackadder",
+                "originalLanguage": {"id": 1, "name": "English"},
+            },
+        ]
+
+
+async def test_original_languages_maps_movies_and_episodes(_configured, monkeypatch):
+    monkeypatch.setattr(
+        config._settings,
+        "path_maps",
+        [
+            {"from": "/Filmer", "to": "/m/Filmer", "radarr": "/movies"},
+            {"from": "/Serier", "to": "/m/Serier", "sonarr": "/tv"},
+        ],
+    )
+    fakes = {
+        "radarr": _LanguageArr("radarr"),
+        "sonarr": _LanguageArr("sonarr"),
+    }
+    monkeypatch.setattr(arr, "_client", lambda kind: fakes[kind])
+    rows = [
+        {"type": "Movie", "path": "/Filmer/2 Guns (2013)/a.mkv", "tmdb": "1671"},
+        {"type": "Movie", "path": "/Filmer/Norwegian Film (2020)/b.mkv", "tmdb": ""},
+        {"type": "Movie", "path": "/Filmer/Unknown/c.mkv", "tmdb": "999999"},
+        {"type": "Episode", "path": "/Serier/Blackadder/Season 1/e.mkv"},
+        {"type": "Episode", "path": "/Serier/Other/Season 1/e.mkv"},
+        {"type": "MusicVideo", "path": "/Filmer/Video/x.mkv"},
+    ]
+
+    found = await arr.original_languages(rows)
+
+    assert found["/Filmer/2 Guns (2013)/a.mkv"] == {
+        "name": "English", "family": "English", "source": "radarr",
+    }
+    # Fallback to the movie folder when Jellyfin has no TMDb id.
+    assert found["/Filmer/Norwegian Film (2020)/b.mkv"]["name"] == "Norwegian"
+    assert found["/Serier/Blackadder/Season 1/e.mkv"] == {
+        "name": "English", "family": "English", "source": "sonarr",
+    }
+    assert "/Filmer/Unknown/c.mkv" not in found
+    assert "/Serier/Other/Season 1/e.mkv" not in found
+    assert "/Filmer/Video/x.mkv" not in found
+    # Second call reuses the cached lists.
+    await arr.original_languages(rows)
+    assert fakes["radarr"].calls == 1
+    assert fakes["sonarr"].calls == 1
+
+
+async def test_original_languages_tolerates_one_app_failing(_configured, monkeypatch):
+    monkeypatch.setattr(arr, "log", lambda *a: None)
+    fakes = {
+        "radarr": _LanguageArr("radarr", fail=True),
+        "sonarr": _LanguageArr("sonarr"),
+    }
+    monkeypatch.setattr(arr, "_client", lambda kind: fakes[kind])
+    rows = [
+        {"type": "Movie", "path": "/Filmer/2 Guns (2013)/a.mkv", "tmdb": "1671"},
+        {"type": "Episode", "path": "/Serier/Blackadder/Season 1/e.mkv"},
+    ]
+
+    found = await arr.original_languages(rows)
+
+    assert list(found) == ["/Serier/Blackadder/Season 1/e.mkv"]
+
+
+def test_original_language_skips_unknown_or_empty():
+    assert arr._original_language_name({"originalLanguage": {"name": "English"}}) == "English"
+    assert arr._original_language_name({"originalLanguage": {"name": "Unknown"}}) == ""
+    assert arr._original_language_name({}) == ""
 
 
 def test_base_url_uses_the_plain_setting(_configured):
