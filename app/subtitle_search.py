@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Header
 from fastapi.responses import JSONResponse
 
-from . import notifications
+from . import notifications, subtitle_cache
 from .config import config
 from .logs import log
 from .paths import resolve_path
@@ -29,6 +29,10 @@ router = APIRouter()
 # A download is a POST /download followed by a file fetch; both are covered by
 # this deadline so a stalled service cannot leave the dialog spinning.
 _DOWNLOAD_TIMEOUT_SECONDS = 55
+
+
+class _SubtitleBackupError(OSError):
+    """The existing subtitle could not be kept, so the overwrite was refused."""
 
 
 def _season_episode(path: str) -> tuple[int | None, int | None]:
@@ -48,6 +52,11 @@ def _download_languages(requested: str) -> list[str]:
         config.settings.opensubtitles_languages
     )
     return langs or ["en"]
+
+
+def _language_code(language: str) -> str:
+    """The code used in the downloaded filename and the cache key."""
+    return re.sub(r"[^a-z0-9]", "", (_download_languages(language)[0] or "").lower()) or "und"
 
 def _mark_unscanned(path: str) -> None:
     """Flag a library item for a fresh scan after its subtitles change.
@@ -445,6 +454,19 @@ async def subtitles_search(
         # Name searches are fuzzy at the API; keep the subtitles that actually
         # belong to this title/year instead of every film sharing a word.
         candidates = _filter_candidates(raw_candidates, filter_title, filter_year)
+    if candidates:
+        annotated = []
+        for candidate in candidates:
+            try:
+                cached = subtitle_cache.has_download(
+                    candidate.get("file_id"),
+                    _language_code(str(candidate.get("language") or "")),
+                    ".srt",
+                )
+            except Exception:  # noqa: BLE001 — cache lookup must never fail a search
+                cached = False
+            annotated.append({**candidate, "cached": cached})
+        candidates = annotated
     total = len(candidates)
     if total:
         notifications.publish(
@@ -552,8 +574,7 @@ async def subtitles_download(
         sub_extension,
     )
 
-    langs = _download_languages(language)
-    lang_code = re.sub(r"[^a-z0-9]", "", (langs[0] or "").lower()) or "und"
+    lang_code = _language_code(language)
     ext = sub_extension(sub_format)
     target = os.path.join(os.path.dirname(local), f"{Path(local).stem}.{lang_code}{ext}")
     if os.path.lexists(target) and overwrite.strip().lower() not in ("1", "true", "yes"):
@@ -566,58 +587,93 @@ async def subtitles_download(
             status_code=409,
         )
 
-    client = get_opensubtitles()
-    try:
-        data = await asyncio.wait_for(
-            client.download(file_id_int, sub_format),
-            timeout=_DOWNLOAD_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        exc = OpenSubtitlesError(
-            "OpenSubtitles did not respond in time. Try again in a moment."
-        )
-        log("Search", "ERROR", f"Subtitle download failed: {exc}")
-        notifications.publish(
-            "error",
-            "Subtitle download failed",
-            f"{Path(path).name} — {exc}",
-            source="Search",
-            tab="Search",
-            detail_match=[Path(path).name, os.path.basename(target)],
-            user=user,
-            url=_media_search_url(path),
-            link_label="Show in Search",
-        )
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=504)
-    except OpenSubtitlesError as exc:
-        log("Search", "ERROR", f"Subtitle download failed: {exc}")
-        notifications.publish(
-            "error",
-            "Subtitle download failed",
-            f"{Path(path).name} — {exc}",
-            source="Search",
-            tab="Search",
-            detail_match=[Path(path).name, os.path.basename(target)],
-            user=user,
-            url=_media_search_url(path),
-            link_label="Show in Search",
-        )
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+    content = await asyncio.to_thread(
+        subtitle_cache.get_download, file_id_int, lang_code, ext
+    )
+    from_cache = content is not None
+    remaining = None
+    if from_cache:
+        log("Search", "INFO", f"Using cached subtitle: {os.path.basename(target)}")
+    else:
+        client = get_opensubtitles()
+        try:
+            data = await asyncio.wait_for(
+                client.download(file_id_int, sub_format),
+                timeout=_DOWNLOAD_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            exc = OpenSubtitlesError(
+                "OpenSubtitles did not respond in time. Try again in a moment."
+            )
+            log("Search", "ERROR", f"Subtitle download failed: {exc}")
+            notifications.publish(
+                "error",
+                "Subtitle download failed",
+                f"{Path(path).name} — {exc}",
+                source="Search",
+                tab="Search",
+                detail_match=[Path(path).name, os.path.basename(target)],
+                user=user,
+                url=_media_search_url(path),
+                link_label="Show in Search",
+            )
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=504)
+        except OpenSubtitlesError as exc:
+            log("Search", "ERROR", f"Subtitle download failed: {exc}")
+            notifications.publish(
+                "error",
+                "Subtitle download failed",
+                f"{Path(path).name} — {exc}",
+                source="Search",
+                tab="Search",
+                detail_match=[Path(path).name, os.path.basename(target)],
+                user=user,
+                url=_media_search_url(path),
+                link_label="Show in Search",
+            )
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        content = data["content"]
+        remaining = data.get("remaining")
+        try:
+            await asyncio.to_thread(
+                subtitle_cache.store_download, file_id_int, lang_code, ext, content
+            )
+        except Exception as exc:  # noqa: BLE001 — cache is best-effort
+            log("Search", "WARN", f"Subtitle cache write failed: {exc}")
 
-    def _write(content: bytes) -> None:
+    def _write_with_backup(body: bytes) -> None:
+        if os.path.isfile(target):
+            with open(target, "rb") as fh:
+                previous = fh.read()
+            if previous != body:
+                try:
+                    subtitle_cache.store_previous(
+                        path, local, os.path.basename(target), previous
+                    )
+                except OSError as exc:
+                    raise _SubtitleBackupError(
+                        f"Could not back up {os.path.basename(target)}; "
+                        f"the existing file was left unchanged: {exc}"
+                    ) from exc
         tmp = target + ".part"
         with open(tmp, "wb") as fh:
-            fh.write(content)
+            fh.write(body)
         os.replace(tmp, target)
 
     try:
-        await asyncio.to_thread(_write, data["content"])
+        await asyncio.to_thread(_write_with_backup, content)
     except OSError as exc:
-        log("Search", "ERROR", f"Subtitle write failed: {target}: {exc}")
+        backup_failed = isinstance(exc, _SubtitleBackupError)
+        if backup_failed:
+            log("Search", "ERROR", f"Subtitle overwrite refused: {target}: {exc}")
+            detail = str(exc)
+        else:
+            log("Search", "ERROR", f"Subtitle write failed: {target}: {exc}")
+            detail = f"Could not save the subtitle: {exc}"
         notifications.publish(
             "error",
             "Subtitle download failed",
-            f"{os.path.basename(target)} — Could not save the subtitle: {exc}",
+            f"{os.path.basename(target)} — {detail}",
             source="Search",
             tab="Search",
             detail_match=[Path(path).name, os.path.basename(target)],
@@ -625,34 +681,46 @@ async def subtitles_download(
             url=_media_search_url(path),
             link_label="Show in Search",
         )
-        return JSONResponse(
-            {"ok": False, "error": f"Could not save the subtitle: {exc}"},
-            status_code=500,
-        )
+        return JSONResponse({"ok": False, "error": detail}, status_code=500)
 
-    remaining = data.get("remaining")
-    log(
-        "Search",
-        "INFO",
-        f"Downloaded subtitle: {os.path.basename(target)} "
-        f"({remaining if remaining is not None else '?'} downloads remaining)",
-    )
+    if from_cache:
+        log("Search", "INFO", f"Restored subtitle from cache: {os.path.basename(target)}")
+    else:
+        log(
+            "Search",
+            "INFO",
+            f"Downloaded subtitle: {os.path.basename(target)} "
+            f"({remaining if remaining is not None else '?'} downloads remaining)",
+        )
     # Mark the item for a fresh scan rather than probing now: closing the dialog
     # (or the Media scan button / scheduled job) does the actual ffprobe pass.
     # Until then the Search tab shows "Not scanned".
     _mark_unscanned(path)
 
-    notifications.publish(
-        "success",
-        "Subtitle download complete",
-        f"{Path(path).name} — Saved {os.path.basename(target)}.",
-        source="Search",
-        tab="Search",
-        detail_match=[Path(path).name, os.path.basename(target)],
-        user=user,
-        url=_media_search_url(path),
-        link_label="Show in Search",
-    )
+    if from_cache:
+        notifications.publish(
+            "success",
+            "Subtitle restored from cache",
+            f"{Path(path).name} — Restored {os.path.basename(target)}.",
+            source="Search",
+            tab="Search",
+            detail_match=[Path(path).name, os.path.basename(target)],
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
+    else:
+        notifications.publish(
+            "success",
+            "Subtitle download complete",
+            f"{Path(path).name} — Saved {os.path.basename(target)}.",
+            source="Search",
+            tab="Search",
+            detail_match=[Path(path).name, os.path.basename(target)],
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
 
     # FastAPI injects BackgroundTasks for real requests, so Jellyfin is told
     # about the new file after this response. Tests and any direct caller that
@@ -665,9 +733,14 @@ async def subtitles_download(
     return JSONResponse(
         {
             "ok": True,
-            "message": f"Saved {os.path.basename(target)}.",
+            "message": (
+                f"Restored {os.path.basename(target)}."
+                if from_cache
+                else f"Saved {os.path.basename(target)}."
+            ),
             "file": os.path.basename(target),
             "remaining": remaining,
             "unscanned": True,
+            "cached": from_cache,
         }
     )

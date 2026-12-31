@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks
 
 import app.jellyfin_id as jellyfin_id
 import app.opensubtitles as osmod
+import app.subtitle_cache as subtitle_cache
 import app.subtitle_files as sub
 import app.subtitle_search as subtitle_search
 from app import notifications
@@ -1012,6 +1013,143 @@ async def test_download_route_refuses_overwrite_without_flag(os_env, monkeypatch
     )
     assert _json(resp)["ok"] is True
     assert b"hello" in (os_env / "Movie (2020).en.srt").read_bytes()
+
+
+async def test_download_route_restores_from_cache_without_quota(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    monkeypatch.setattr(jf, "get_client", lambda: FakeJFClient())
+    target = os_env / "Movie (2020).en.srt"
+
+    first = _json(await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1",
+    ))
+    assert first["ok"] is True
+    assert first["cached"] is False
+    assert fake.downloads == [(11, "srt")]
+
+    target.unlink()
+    second = _json(await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1",
+    ))
+    assert second["ok"] is True
+    assert second["cached"] is True
+    assert second["remaining"] is None
+    assert b"00:00:01" in target.read_bytes()
+    assert fake.downloads == [(11, "srt")]  # no second OpenSubtitles call
+
+
+async def test_search_marks_cached_candidates(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient(results=[_candidate()])
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    monkeypatch.setattr(jf, "get_client", lambda: FakeJFClient())
+
+    before = _json(await sub.subtitles_search(
+        path="/Media/Movie (2020).mkv", language="", method="hash"
+    ))
+    assert before["candidates"][0]["cached"] is False
+
+    await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="", x_jftools="1",
+    )
+    after = _json(await sub.subtitles_search(
+        path="/Media/Movie (2020).mkv", language="", method="hash"
+    ))
+    assert after["candidates"][0]["cached"] is True
+
+
+async def test_overwrite_keeps_original_and_restore_brings_it_back(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    jf_fake = FakeJFClient()
+    monkeypatch.setattr(jf, "get_client", lambda: jf_fake)
+    target = os_env / "Movie (2020).en.srt"
+    target.write_text("original", encoding="utf-8")
+
+    data = _json(await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="1", x_jftools="1",
+    ))
+    assert data["ok"] is True
+    assert b"00:00:01" in target.read_bytes()
+
+    listed = _json(await sub.subtitles_versions(path="/Media/Movie (2020).mkv"))
+    assert listed["ok"] is True
+    assert len(listed["versions"]) == 1
+    version = listed["versions"][0]
+    assert version["file"] == "Movie (2020).en.srt"
+
+    restored = _json(await sub.subtitles_restore(
+        path="/Media/Movie (2020).mkv", version_id=version["id"], x_jftools="1",
+    ))
+    assert restored["ok"] is True
+    assert target.read_text(encoding="utf-8") == "original"
+
+    # Restoring kept the subtitle that was current, so the restore is undoable.
+    after = _json(await sub.subtitles_versions(path="/Media/Movie (2020).mkv"))
+    assert len(after["versions"]) == 1
+    assert after["versions"][0]["id"] != version["id"]
+    assert after["versions"][0]["file"] == "Movie (2020).en.srt"
+    assert jf_fake.paths
+
+
+async def test_overwrite_refused_when_original_cannot_be_backed_up(os_env, monkeypatch):
+    import app.jellyfin.client as jf
+
+    fake = FakeOSClient()
+    monkeypatch.setattr(osmod, "get_opensubtitles", lambda: fake)
+    monkeypatch.setattr(jf, "get_client", lambda: FakeJFClient())
+    target = os_env / "Movie (2020).en.srt"
+    target.write_text("original", encoding="utf-8")
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(subtitle_cache, "store_previous", fail)
+    resp = await sub.subtitles_download(
+        path="/Media/Movie (2020).mkv", file_id="11", language="en",
+        sub_format="srt", overwrite="1", x_jftools="1",
+    )
+    assert resp.status_code == 500
+    assert _json(resp)["ok"] is False
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+async def test_restore_route_requires_gate_and_known_version(os_env, monkeypatch):
+    monkeypatch.setattr(config._settings, "file_mgmt", False)
+    resp = await sub.subtitles_restore(
+        path="/Media/Movie (2020).mkv", version_id="missing", x_jftools="1",
+    )
+    assert resp.status_code == 403
+
+    monkeypatch.setattr(config._settings, "file_mgmt", True)
+    resp = await sub.subtitles_restore(
+        path="/Media/Movie (2020).mkv", version_id="missing", x_jftools="",
+    )
+    assert resp.status_code == 403  # still missing the CSRF header
+
+    resp = await sub.subtitles_restore(
+        path="/Media/Movie (2020).mkv", version_id="missing", x_jftools="1",
+    )
+    assert resp.status_code == 404
+
+
+async def test_restore_rejects_unknown_version_and_bad_id(os_env, monkeypatch):
+    monkeypatch.setattr(config._settings, "file_mgmt", True)
+    resp = await sub.subtitles_restore(
+        path="/Media/Movie (2020).mkv", version_id="not-a-version", x_jftools="1",
+    )
+    assert resp.status_code == 404
+    assert _json(resp)["ok"] is False
 
 
 async def test_download_route_quota_error(os_env, monkeypatch):

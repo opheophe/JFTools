@@ -30,6 +30,7 @@ from .player import prune_play_cache, router as player_router
 from .remotesync import run_import
 from .remux import router as remux_router
 from .scheduler import router as scheduler_router, set_timezone, shutdown_scheduler, start_scheduler
+from .subtitle_cache import prune_subtitle_cache
 from .subtitle_files import router as subtitle_files_router
 from .subtitles import router as subtitles_router
 from .settings_routes import _saved, router as settings_router
@@ -47,6 +48,7 @@ async def lifespan(app):
     start_scheduler()
     asyncio.create_task(check_for_updates())
     prune_play_cache()
+    prune_subtitle_cache()
     if config.settings.remote_sync_enabled and config.settings.remote_sync_on_startup:
         asyncio.create_task(_startup_remote_sync())
     yield

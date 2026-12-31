@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Form, Header
 from fastapi.responses import JSONResponse
 
-from . import notifications
+from . import notifications, subtitle_cache
 from .config import config
 from .logs import log
 from .media_probe import _external_subtitles, resolve_ffmpeg, resolve_ffsubsync
@@ -36,6 +36,168 @@ from .web import require_login
 
 router = APIRouter()
 router.include_router(search_router)
+
+
+@router.get("/api/subtitles/versions")
+async def subtitles_versions(
+    user: str = Depends(require_login),
+    path: str = "",
+):
+    """Previous subtitle versions kept for one video during the short cache."""
+    path = (path or "").strip()
+    if not path:
+        return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
+    if _library_row(path) is None:
+        return JSONResponse(
+            {"ok": False, "error": "Not in the library list."}, status_code=404
+        )
+    local = resolve_path(path, config.settings.path_maps)
+    if not local or not os.path.isfile(local):
+        return JSONResponse(
+            {"ok": False, "error": "The video file is not reachable."}, status_code=400
+        )
+    versions = await asyncio.to_thread(subtitle_cache.list_versions, path, local)
+    return JSONResponse({"ok": True, "versions": versions})
+
+
+@router.post("/api/subtitles/restore")
+async def subtitles_restore(
+    user: str = Depends(require_login),
+    x_jftools: str = Header(default=""),
+    path: str = Form(""),
+    version_id: str = Form(""),
+):
+    """Restore one previous subtitle version, keeping the current one first.
+
+    Write-gated like the other file mutations. A version can only resolve inside
+    the cache folder for this video, and its filename is validated as a plain
+    basename, so this cannot write to an arbitrary path.
+    """
+    gate = _write_gate(x_jftools)
+    if gate:
+        return gate
+
+    path = (path or "").strip()
+    version_id = (version_id or "").strip()
+    if not path:
+        return JSONResponse({"ok": False, "error": "No file path."}, status_code=400)
+    if not version_id:
+        return JSONResponse({"ok": False, "error": "No version selected."}, status_code=400)
+    row = _library_row(path)
+    if row is None:
+        return JSONResponse(
+            {"ok": False, "error": "Not in the library list."}, status_code=404
+        )
+    local = resolve_path(path, config.settings.path_maps)
+    if not local or not os.path.isfile(local):
+        return JSONResponse(
+            {"ok": False, "error": "The video file is not reachable."}, status_code=400
+        )
+
+    item = await asyncio.to_thread(
+        subtitle_cache.read_version, path, local, version_id
+    )
+    if item is None:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "That previous version is no longer available.",
+            },
+            status_code=404,
+        )
+    meta, content = item
+    filename = str(meta.get("filename") or "")
+    if (
+        not filename
+        or filename != os.path.basename(filename)
+        or "/" in filename
+        or "\\" in filename
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Invalid subtitle filename in cache."},
+            status_code=400,
+        )
+    target = os.path.join(os.path.dirname(local), filename)
+
+    def _restore() -> None:
+        if os.path.isfile(target):
+            with open(target, "rb") as fh:
+                current = fh.read()
+            if current != content:
+                try:
+                    subtitle_cache.store_previous(
+                        path, local, filename, current, source="restore"
+                    )
+                except OSError as exc:
+                    raise OSError(
+                        f"Could not back up the current subtitle; restore "
+                        f"cancelled: {exc}"
+                    ) from exc
+        tmp = target + ".part"
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(content)
+            os.replace(tmp, target)
+        finally:
+            try:
+                if os.path.lexists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+        subtitle_cache.delete_version(path, local, version_id)
+
+    try:
+        await asyncio.to_thread(_restore)
+    except OSError as exc:
+        log("Search", "ERROR", f"Subtitle restore failed: {target}: {exc}")
+        notifications.publish(
+            "error",
+            "Subtitle restore failed",
+            f"{Path(path).name} — {filename}: {exc}",
+            source="Search",
+            tab="Search",
+            detail_match=[Path(path).name, filename],
+            user=user,
+            url=_media_search_url(path),
+            link_label="Show in Search",
+        )
+        return JSONResponse(
+            {"ok": False, "error": f"Could not restore the subtitle: {exc}"},
+            status_code=500,
+        )
+
+    _mark_unscanned(path)
+
+    from .media import sync_path
+
+    jellyfin = await sync_path(path, row.get("id") or "")
+    if jellyfin:
+        log("Search", "WARN", f"Sync after restore failed: {jellyfin}")
+
+    log("Search", "INFO", f"Restored subtitle version: {filename}")
+    detail = f"{Path(path).name} — Restored {filename}."
+    if jellyfin:
+        detail += f" Sync warning: {jellyfin}."
+    notifications.publish(
+        "warning" if jellyfin else "success",
+        "Subtitle restore complete with warning" if jellyfin else "Subtitle restore complete",
+        detail,
+        source="Search",
+        tab="Search",
+        detail_match=[Path(path).name, filename],
+        user=user,
+        url=_media_search_url(path),
+        link_label="Show in Search",
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "message": f"Restored {filename}.",
+            "file": filename,
+            "jellyfin": jellyfin,
+        }
+    )
+
 
 def _sync_subtitle_file(
     video: str, subtitle: str, offset: float | None

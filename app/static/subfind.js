@@ -62,6 +62,7 @@ let subfindBusy = false;      // a sync/delete/rename request is running
 let subfindPendingSpec = null; // spec to select once the player answers hello
 let subfindLanguages = [];    // preferred language codes, for the Rename menu
 let subfindRenameBtn = null;  // the Rename dropdown's button
+let subfindVersions = [];     // previous subtitle versions kept for this video
 
 // The language picked in the results filter. Remembered across searches — and
 // page loads — so a new search or a new title keeps the same language instead
@@ -104,6 +105,7 @@ function subfindClose(apply) {
   subfindPendingSpec = null;
   subfindLanguages = [];
   subfindRenameBtn = null;
+  subfindVersions = [];
   if (apply && changed && path) subfindResync(path);
 }
 
@@ -255,6 +257,20 @@ function subfindMetaText(c) {
   return bits.join(" · ");
 }
 
+function subfindStyleDownloadButton(btn, c) {
+  if (!btn) return;
+  btn.disabled = false;
+  if (c && c.cached) {
+    btn.textContent = "Restore";
+    btn.className = "subdl-btn subdl-ok";
+    btn.title = "Restore from the short-lived cache without using an OpenSubtitles download";
+  } else {
+    btn.textContent = "Download";
+    btn.className = "subdl-btn subdl-dl";
+    btn.title = "Download this subtitle";
+  }
+}
+
 function subfindRenderList(langFilter) {
   const listEl = document.getElementById("subfind-list");
   listEl.innerHTML = "";
@@ -273,7 +289,12 @@ function subfindRenderList(langFilter) {
     body.appendChild(line);
     body.appendChild(el("div", { class: "muted subdl-sub", text: subfindMetaText(c) }));
     item.appendChild(body);
-    const dl = el("button", { type: "button", class: "subdl-btn subdl-dl", text: "Download" });
+    const dl = el("button", {
+      type: "button",
+      class: "subdl-btn " + (c.cached ? "subdl-ok" : "subdl-dl"),
+      text: c.cached ? "Restore" : "Download",
+    });
+    subfindStyleDownloadButton(dl, c);
     dl.addEventListener("click", () => subfindDownload(c, dl));
     item.appendChild(dl);
     listEl.appendChild(item);
@@ -352,6 +373,102 @@ function subfindUpdateNow() {
   }
   if (syncBtn && !subfindBusy) syncBtn.textContent = "Sync";
   if (delBtn && !subfindBusy) delBtn.textContent = "Delete";
+  subfindUpdateVersionButtons();
+}
+
+// ---- previous versions --------------------------------------------------------
+
+function subfindUpdateVersionButtons() {
+  const usable = subfindFileMgmt && !subfindBusy;
+  document.querySelectorAll(".subfind-version-btn").forEach((btn) => {
+    btn.disabled = !usable;
+    btn.title = !subfindFileMgmt
+      ? "File management is off"
+      : (subfindBusy ? "Another action is running" : "Restore this previous subtitle");
+  });
+}
+
+function subfindRenderVersions() {
+  const box = document.getElementById("subfind-versions");
+  const list = document.getElementById("subfind-versions-list");
+  if (!box || !list) return;
+  list.innerHTML = "";
+  if (!subfindVersions.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  subfindVersions.forEach((v) => {
+    const row = el("div", { class: "subfind-version" });
+    const info = el("div", { class: "subfind-version-info" });
+    info.appendChild(el("span", { class: "subfind-version-name", text: v.file, title: v.file }));
+    info.appendChild(el("span", { class: "muted", text: fmtAgo(v.saved_at) }));
+    row.appendChild(info);
+    const btn = el("button", {
+      type: "button",
+      class: "subdl-mini subfind-version-btn",
+      text: "Restore",
+    });
+    btn.dataset.versionId = v.id;
+    btn.addEventListener("click", () => subfindRestoreVersion(v, btn));
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+  subfindUpdateVersionButtons();
+}
+
+async function subfindLoadVersions() {
+  const box = document.getElementById("subfind-versions");
+  const list = document.getElementById("subfind-versions-list");
+  if (!box || !list || !subfindPath) return;
+  const path = subfindPath;
+  let data;
+  try {
+    data = await getJSON("/api/subtitles/versions?path=" + encodeURIComponent(path));
+  } catch (err) {
+    return;
+  }
+  if (path !== subfindPath) return;
+  subfindVersions = (data && data.versions) || [];
+  subfindRenderVersions();
+}
+
+async function subfindRestoreVersion(v, btn) {
+  if (!subfindFileMgmt || subfindBusy || !v || !v.id) return;
+  const file = v.file || "";
+  if (!file) return;
+  if (!window.confirm(
+    "Restore " + file + " from " + fmtAgo(v.saved_at) + "?\n" +
+    "The current subtitle will be kept under Previous versions for 24 hours."
+  )) return;
+  subfindBusy = true;
+  subfindUnlockSound();
+  if (btn) { btn.disabled = true; btn.textContent = "Restoring…"; }
+  subfindUpdateNow();
+  try {
+    const data = await subfindPost("/api/subtitles/restore",
+      "path=" + encodeURIComponent(subfindPath) +
+      "&version_id=" + encodeURIComponent(v.id));
+    if (!data.ok) {
+      subfindNotice(data.error || "Restore failed.", "error");
+      return;
+    }
+    subfindChanged = true;
+    let msg = data.message || "Restored.";
+    if (data.jellyfin) msg += " (Jellyfin warning: " + data.jellyfin + ")";
+    subfindNotice(msg, "ok");
+    subfindPlayDone();
+    subfindSend({ action: "reload" });
+    if (window.subfindRefresh) window.subfindRefresh();
+    else if (window.subdlRefresh) window.subdlRefresh();
+    await subfindLoadVersions();
+  } catch (err) {
+    subfindNotice(String(err), "error");
+  } finally {
+    if (btn && btn.isConnected) btn.textContent = "Restore";
+    subfindBusy = false;
+    subfindUpdateNow();
+  }
 }
 
 // The Rename dropdown lists the preferred languages from the Settings page.
@@ -480,7 +597,7 @@ async function subfindDeleteTrack() {
 async function subfindDownload(c, btn) {
   if (btn.disabled) return;
   btn.disabled = true;
-  btn.textContent = "Downloading…";
+  btn.textContent = c.cached ? "Restoring…" : "Downloading…";
   try {
     let data = await subfindPost("/api/subtitles/download",
       "path=" + encodeURIComponent(subfindPath) +
@@ -497,11 +614,15 @@ async function subfindDownload(c, btn) {
         "&overwrite=1");
     }
     if (data.ok) {
-      btn.textContent = "✓ Saved";
-      btn.className = "subdl-btn subdl-ok";
+      c.cached = true;
+      subfindStyleDownloadButton(btn, c);
       subfindChanged = true;
-      const left = (typeof data.remaining === "number") ? " · " + data.remaining + " downloads left today" : "";
-      subfindNotice("Downloaded" + left + " — playing it now.", "ok");
+      if (data.cached) {
+        subfindNotice("Restored from cache — playing it now.", "ok");
+      } else {
+        const left = (typeof data.remaining === "number") ? " · " + data.remaining + " downloads left today" : "";
+        subfindNotice("Downloaded" + left + " — playing it now.", "ok");
+      }
       // The player re-lists its tracks and switches to the new file without
       // restarting the video; if the video has not started yet, it starts now.
       if (data.file) {
@@ -510,14 +631,13 @@ async function subfindDownload(c, btn) {
       }
       if (window.subfindRefresh) window.subfindRefresh();
       else if (window.subdlRefresh) window.subdlRefresh();
+      subfindLoadVersions();
     } else {
-      btn.textContent = "Download";
-      btn.disabled = false;
+      subfindStyleDownloadButton(btn, c);
       subfindError(data.error || "Download failed.", { settings: data.file_mgmt === false });
     }
   } catch (err) {
-    btn.textContent = "Download";
-    btn.disabled = false;
+    subfindStyleDownloadButton(btn, c);
     subfindError(String(err));
   }
 }
@@ -603,6 +723,7 @@ function subfindOpen(path) {
   subfindPendingSpec = null;
   subfindLanguages = [];
   subfindRenameBtn = null;
+  subfindVersions = [];
 
   const back = el("div", { class: "subdl-back" });
   const box = el("div", { class: "subdl subfind" });
@@ -656,8 +777,19 @@ function subfindOpen(path) {
   side.appendChild(actions);
   side.appendChild(el("p", {
     class: "muted subfind-hint",
-    text: "Download a subtitle and the player picks it up; Sync, Delete and Rename act on whichever subtitle is playing.",
+    text: "Download a subtitle and the player picks it up; Sync, Delete and Rename act on whichever subtitle is playing. Downloads and overwrites are kept for 24 hours.",
   }));
+  const versions = el("div", {
+    id: "subfind-versions",
+    class: "subfind-versions",
+    hidden: true,
+  });
+  versions.appendChild(el("h4", { text: "Previous versions" }));
+  versions.appendChild(el("div", {
+    id: "subfind-versions-list",
+    class: "subfind-versions-list",
+  }));
+  side.appendChild(versions);
   const frame = el("iframe", {
     id: "subfind-frame",
     class: "subfind-frame",
@@ -681,5 +813,6 @@ function subfindOpen(path) {
   frame.addEventListener("load", () => subfindSend({ action: "hello" }));
 
   subfindSearch();
+  subfindLoadVersions();
   subfindUpdateNow();
 }

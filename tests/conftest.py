@@ -35,6 +35,14 @@ def _keep_test_writes_out_of_the_scan_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _keep_test_subtitle_cache_out_of_the_app(tmp_path, monkeypatch):
+    """Point the short-lived subtitle cache at a throwaway folder."""
+    from app import subtitle_cache
+
+    monkeypatch.setattr(subtitle_cache, "_cache_dir", lambda: tmp_path / "subtitle_cache")
+
+
+@pytest.fixture(autouse=True)
 def _keep_test_notifications_out_of_the_app(tmp_path, monkeypatch):
     """Point the durable notification store at a throwaway file."""
     from app import logs, notifications
