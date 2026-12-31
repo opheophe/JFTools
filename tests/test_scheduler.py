@@ -128,6 +128,125 @@ def test_public_job_running_flag(monkeypatch):
     assert sch._public_job("j3")["running"] is False
 
 
+async def test_run_job_appears_in_active_jobs_until_it_finishes(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler():
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(sch, "_save_jobs", lambda: None)
+    monkeypatch.setattr(sch, "_running", set())
+    monkeypatch.setattr(sch, "_active_runs", {})
+    monkeypatch.setitem(
+        sch._OP_BY_ID, "active_op",
+        {"id": "active_op", "label": "Active Op", "tab": "Test", "handler": handler},
+    )
+    monkeypatch.setitem(
+        sch._jobs, "ja", {"id": "ja", "operation": "active_op", "trigger": {}, "enabled": True}
+    )
+
+    run = asyncio.create_task(sch._run_job("ja"))
+    await started.wait()
+
+    active = sch.active_jobs()
+    assert len(active) == 1
+    assert active[0]["job_id"] == "ja"
+    assert active[0]["operation"] == "active_op"
+    assert active[0]["operation_label"] == "Active Op"
+    assert active[0]["started"] > 0
+    assert active[0]["elapsed"] >= 0
+
+    release.set()
+    await run
+
+    assert sch.active_jobs() == []
+
+
+async def test_direct_run_appears_in_active_jobs_until_it_finishes(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler():
+        started.set()
+        await release.wait()
+
+    op = {
+        "id": "direct_op", "label": "Direct Op", "tab": "Test",
+        "handler": handler, "notify": "never",
+    }
+    monkeypatch.setattr(sch, "_active_runs", {})
+    monkeypatch.setattr(sch, "_heavy_running", None)
+
+    run = asyncio.create_task(sch._run_direct(op))
+    await started.wait()
+
+    active = sch.active_jobs()
+    assert len(active) == 1
+    assert active[0]["job_id"] is None
+    assert active[0]["operation_label"] == "Direct Op"
+
+    release.set()
+    await run
+
+    assert sch.active_jobs() == []
+
+
+def test_active_run_exposes_progress(monkeypatch):
+    monkeypatch.setitem(
+        sch._OP_BY_ID, "progress_op",
+        {"id": "progress_op", "label": "Progress Op", "progress": lambda: {"done": 3, "total": 5}},
+    )
+    monkeypatch.setattr(sch, "_active_runs", {
+        "job:jp": {
+            "key": "job:jp", "job_id": "jp", "operation": "progress_op",
+            "label": "Progress Op", "started": 100.0, "started_mono": sch.time.monotonic(),
+        },
+    })
+
+    active = sch.active_jobs()
+
+    assert active[0]["progress"] == {"done": 3, "total": 5}
+
+
+async def test_active_jobs_endpoint_lists_running_operations(monkeypatch):
+    import httpx
+
+    from app.main import app
+    from app.web import require_login
+
+    app.dependency_overrides[require_login] = lambda: "tester"
+    try:
+        monkeypatch.setitem(
+            sch._OP_BY_ID, "endpoint_op",
+            {"id": "endpoint_op", "label": "Endpoint Op"},
+        )
+        monkeypatch.setattr(sch, "_active_runs", {
+            "job:je": {
+                "key": "job:je", "job_id": "je", "operation": "endpoint_op",
+                "label": "Endpoint Op", "started": 100.0, "started_mono": sch.time.monotonic(),
+            },
+        })
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/scheduler/active")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ok"] is True
+        assert [j["operation_label"] for j in data["jobs"]] == ["Endpoint Op"]
+    finally:
+        app.dependency_overrides.pop(require_login, None)
+
+
+def test_scheduler_page_puts_active_jobs_above_schedules():
+    from app.web import templates
+
+    html = templates.env.get_template("scheduler.html").render()
+    assert html.index('id="sch-active-card"') < html.index("<h2>Schedules</h2>")
+
+
 def test_refresh_users_is_not_a_scheduler_operation():
     # Users refresh now runs on page load instead of via the Scheduler.
     assert "refresh_users" not in sch._OP_BY_ID

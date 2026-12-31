@@ -218,6 +218,35 @@ _running: set[str] = set()
 # Live asyncio tasks for running jobs, so they can be aborted.
 _tasks: dict[str, asyncio.Task] = {}
 
+# Metadata for every run currently in flight (job-based, manual via a job, or
+# direct with no job). Kept separately from _running/_tasks so the Active jobs
+# list still has a label and start time if a running job is deleted, and so
+# direct runs show up too.
+_active_runs: dict[str, dict] = {}
+
+
+def _begin_active(
+    key: str,
+    *,
+    job_id: str | None,
+    operation: str,
+    op: dict,
+    started: float,
+    started_mono: float,
+) -> None:
+    _active_runs[key] = {
+        "key": key,
+        "job_id": job_id,
+        "operation": operation,
+        "label": op.get("label", operation),
+        "started": started,
+        "started_mono": started_mono,
+    }
+
+
+def _end_active(key: str) -> None:
+    _active_runs.pop(key, None)
+
 
 def _load_jobs() -> None:
     try:
@@ -383,6 +412,15 @@ async def _run_job(job_id: str) -> None:
     _running.add(job_id)
     job["last_run"] = time.time()
     started = time.monotonic()
+    active_key = f"job:{job_id}"
+    _begin_active(
+        active_key,
+        job_id=job_id,
+        operation=operation,
+        op=op,
+        started=job["last_run"],
+        started_mono=started,
+    )
     quiet = bool(op.get("quiet"))
     try:
         await op["handler"]()
@@ -405,6 +443,7 @@ async def _run_job(job_id: str) -> None:
         # run cannot produce a negative or absurd duration.
         job["last_duration"] = round(time.monotonic() - started, 1)
         _running.discard(job_id)
+        _end_active(active_key)
         _release_heavy(operation)
         _save_jobs()
         _notify_job_result(
@@ -482,6 +521,35 @@ def _next_run_label(job_id: str) -> str | None:
     return aps_job.next_run_time.strftime("%Y-%m-%d %H:%M")
 
 
+def _public_active_run(run: dict) -> dict:
+    operation = run.get("operation") or ""
+    op = _OP_BY_ID.get(operation, {})
+    progress = None
+    getter = op.get("progress")
+    if getter:
+        try:
+            progress = getter()
+        except Exception:  # noqa: BLE001
+            progress = None
+    started_mono = run.get("started_mono")
+    elapsed = max(0.0, time.monotonic() - float(started_mono)) if started_mono else 0.0
+    return {
+        "key": run.get("key"),
+        "job_id": run.get("job_id"),
+        "operation": operation,
+        "operation_label": run.get("label") or op.get("label") or operation,
+        "started": run.get("started"),
+        "elapsed": round(elapsed, 1),
+        "progress": progress,
+    }
+
+
+def active_jobs() -> list[dict]:
+    """Every scheduler operation currently executing, including direct runs."""
+    runs = [_public_active_run(run) for run in _active_runs.values()]
+    return sorted(runs, key=lambda r: r["operation_label"])
+
+
 def _public_job(job_id: str) -> dict:
     job = _jobs[job_id]
     op = _OP_BY_ID.get(job.get("operation"), {})
@@ -523,6 +591,11 @@ async def scheduler_page(request: Request, user: str = Depends(require_login)):
 async def list_jobs(request: Request, user: str = Depends(require_login)):
     jobs = sorted((_public_job(j) for j in _jobs), key=lambda j: j["operation_label"])
     return JSONResponse({"ok": True, "jobs": jobs, "operations": OPERATIONS_PUBLIC})
+
+
+@router.get("/api/scheduler/active")
+async def list_active_jobs(request: Request, user: str = Depends(require_login)):
+    return JSONResponse({"ok": True, "jobs": active_jobs()})
 
 
 @router.post("/api/scheduler/jobs")
@@ -643,6 +716,15 @@ async def _run_direct(op: dict) -> None:
     if not _claim_heavy(operation):
         return
     started = time.monotonic()
+    active_key = f"direct:{operation}:{uuid.uuid4().hex[:8]}"
+    _begin_active(
+        active_key,
+        job_id=None,
+        operation=operation,
+        op=op,
+        started=time.time(),
+        started_mono=started,
+    )
     status = "ok"
     error: str | None = None
     try:
@@ -657,6 +739,7 @@ async def _run_direct(op: dict) -> None:
         log(op["tab"], "ERROR", f"{op['label']} failed: {exc}")
     finally:
         _release_heavy(operation)
+        _end_active(active_key)
         _notify_job_result(op, status, error, time.monotonic() - started)
 
 

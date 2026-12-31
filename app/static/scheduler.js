@@ -1,6 +1,7 @@
 "use strict";
 
-const SCH = { jobs: [], operations: [], editing: null };
+const SCH = { jobs: [], active: [], operations: [], editing: null };
+const SCH_ACTIVE_REFRESH_MS = 5000;
 
 function pad(n) { return String(n).padStart(2, "0"); }
 
@@ -46,6 +47,61 @@ async function schLoad(refreshOps = true) {
     body.innerHTML = "";
     body.appendChild(el("tr", {}, [el("td", { colspan: "9", class: "error", text: String(err) })]));
   }
+}
+
+async function schLoadActive() {
+  const body = document.getElementById("sch-active-body");
+  if (!body) return;
+  try {
+    const data = await getJSON("/api/scheduler/active");
+    SCH.active = data.jobs || [];
+    renderActiveJobs();
+  } catch (err) {
+    body.innerHTML = "";
+    body.appendChild(el("tr", {}, [el("td", { colspan: "5", class: "error", text: String(err) })]));
+  }
+}
+
+function renderActiveJobs() {
+  const body = document.getElementById("sch-active-body");
+  if (!body) return;
+  body.innerHTML = "";
+  if (SCH.active.length === 0) {
+    body.appendChild(el("tr", {}, [el("td", { colspan: "5", class: "muted", text: "No active jobs." })]));
+    return;
+  }
+  SCH.active.forEach((j) => {
+    const tr = el("tr");
+    tr.appendChild(el("td", { text: j.operation_label }));
+
+    const ptd = el("td");
+    const p = j.progress;
+    if (p && typeof p.done === "number" && p.total > 0) {
+      const pct = Math.round(100 * p.done / p.total);
+      const bar = el("div", { class: "progress sch-progress" });
+      bar.appendChild(el("div", { class: "progress-fill", style: "width:" + pct + "%" }));
+      ptd.appendChild(bar);
+      ptd.appendChild(el("div", { class: "muted sch-progress-label", text: p.done + " / " + p.total + " (" + pct + "%)" }));
+    } else {
+      ptd.appendChild(el("span", { class: "sch-running" }, [
+        el("span", { class: "spinner" }),
+        el("span", { text: "Running" }),
+      ]));
+    }
+    tr.appendChild(ptd);
+
+    tr.appendChild(el("td", { class: "muted nowrap", text: fmtAgo(j.started) }));
+    tr.appendChild(el("td", { class: "muted nowrap", text: fmtDuration(j.elapsed) }));
+
+    const atd = el("td", { class: "sch-actions" });
+    if (j.job_id) {
+      atd.appendChild(schBtn("Abort", () => schAbort(j.job_id), "btn-danger"));
+    } else {
+      atd.appendChild(el("span", { class: "muted", text: "—" }));
+    }
+    tr.appendChild(atd);
+    body.appendChild(tr);
+  });
 }
 
 function populateOpSelect() {
@@ -128,11 +184,13 @@ async function schRun(id) {
     msgEl.textContent = data && data.started === false ? (data.message || "Busy.") : "";
   }
   schLoad();
+  schLoadActive();
 }
 
 async function schAbort(id) {
   await postJSON("/api/scheduler/jobs/" + id + "/abort", null);
   schLoad();
+  schLoadActive();
 }
 
 async function schToggle(id) {
@@ -238,12 +296,25 @@ function startSchPolling() {
   }, 2000);
 }
 
+let schActiveTimer = null;
+function startSchActivePolling() {
+  if (schActiveTimer) return;
+  schActiveTimer = setInterval(() => {
+    if (!document.hidden) schLoadActive();
+  }, SCH_ACTIVE_REFRESH_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) schLoadActive();
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   populateTimeSelects();
   document.getElementById("sch-new").addEventListener("click", schNew);
   document.getElementById("sch-cancel").addEventListener("click", () => showForm(false));
   document.getElementById("sch-freq").addEventListener("change", syncFreqFields);
   document.getElementById("sch-form").addEventListener("submit", schSave);
+  schLoadActive();
   schLoad();
+  startSchActivePolling();
   startSchPolling();
 });
